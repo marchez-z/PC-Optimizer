@@ -1,0 +1,90 @@
+# PC Optimizer (0.10, test version)
+
+Scans a Windows 11 PC, shows which gaming settings can be improved, and applies the level you choose with one button. English and Italian.
+
+**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.10/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.10/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
+
+## Use it
+
+1. Download `PCOptimizer.exe` and open it, or extract `PCOptimizer.zip` into an empty folder first. Nothing to install. The app is not signed, so Windows may show "Windows protected your PC": choose **More info**, then **Run anyway**.
+2. Choose a level on the Home page. The list below it shows exactly what will change, and whether Windows will ask for permission or a restart is needed.
+3. Press **Apply**. A result page then lists every change with its value before and after, read back from Windows. Windows asks for administrator permission when a restore point or an administrator setting is included.
+
+## Levels
+
+- **Basic:** safe settings that suit any gaming PC.
+- **Advanced:** Basic, plus lower input lag and faster response. Uses more power.
+- **Ultra:** every performance setting. More heat, fewer visual effects, no widgets.
+- **Custom:** tick settings one by one in the menu. Changing any tick by hand switches to Custom.
+
+Some things are never part of a level and are only changed if you tick them: Fast Startup, the controller button, web results, diagnostic data, the settings taken from Chris Titus, games and startup apps.
+
+## Tools
+
+- **More**, under every setting, explains what it does, what to expect, its downside, and what tests and forum users report. A link opens the source in the browser.
+- **Search** (Ctrl+F) finds a setting in any section.
+- **History** lists every apply and undo with its values, or the reason it failed. **Copy report** puts the PC's parts, settings and recent history on the clipboard for a chat. It leaves out names, games and startup apps.
+- **Profiles** saves the active and ticked settings to a file for a friend. Loading one only ticks settings; nothing changes until **Apply**. **Chris Titus' recommendations** ticks what the app covers of the Standard preset in his [WinUtil](https://github.com/ChrisTitusTech/winutil).
+- **Reapply** appears on the Home page when Windows or another program changed a setting back.
+- **Restart now** appears on the result page when a setting needs a restart. It asks first.
+
+The app keeps its files in `%LOCALAPPDATA%\PCOptimizer`: `undo`, `history.txt`, and `settings.json` for the language and level.
+
+**Undo** next to a setting, or **Undo everything**, puts back your original values, even after a restart. They are kept in `%LOCALAPPDATA%\PCOptimizer\undo`, so do not delete that folder while you want to undo.
+
+## Sections
+
+- **FPS and smoothness:** refresh rate, Game Mode, background recording, windowed games, variable refresh rate, GPU scheduling, NVIDIA maximum performance
+- **Input lag:** mouse acceleration, Sticky Keys popup, controller button, NVIDIA one-frame queue
+- **Power:** the PC Optimizer power plan (Windows' High performance, plus: drives never sleep, timers cannot wake the PC; screen and sleep times stay as they were), USB, PCI Express, power throttling
+- **Network and ping:** update sharing, Wi-Fi and wired power saving
+- **Lighter Windows:** End task, widgets, Edge in the background, transparency, animations, Fast Startup, folder discovery, classic right-click menu, motherboard programs (WPBT)
+- **Privacy and ads:** suggested apps, tips and offers, advertising ID, web results, diagnostic data, telemetry service, activity history, app tracking, typing and voice data, feedback requests, location, AI in Notepad and Recall
+- **Games:** which ones always use the faster graphics card, only on PCs with two graphics cards
+- **Startup apps:** antivirus, anti-cheat, hardware and cloud programs carry a warning
+- **Do it yourself:** RAM speed, in-game latency, mouse polling, Resizable BAR, disk clean-up, Memory Integrity
+
+Update sharing, widgets, Edge, web results, diagnostic data, activity history and the AI setting use Windows policies. Windows or Edge may then say "managed by your organization". That is expected, and undo removes it.
+
+## What it never does
+
+- Turn off Defender, UAC, Windows Update or Memory Integrity.
+- Uninstall apps, stay running in the background, or go online by itself. Source links open in your browser when you press them. (An update button can be switched on, see below. It only connects when pressed.)
+- Change a PC managed by a company or school, or a Windows version it was not made for. There it only scans.
+
+## Left out of Chris Titus' presets
+
+- Telling Defender never to send samples, and turning off error reports: less protection, and crashes are harder to solve.
+- Turning off SharedAccess (mobile hotspot) and other small services: they normally only run when needed.
+- Automatic clean-up, removing OneDrive, Copilot or other apps: these cannot be undone.
+- "ConsumerFeatures": Microsoft does not support that policy on Windows Pro. "No suggested apps and ads" does the job.
+- The old Start menu layout: his own tool says it no longer works on newer Windows versions.
+- Hiding Microsoft Store search results: his guide says it may affect other Store functions.
+
+## Safety
+
+- The elevated part only accepts the names of settings it knows. It refuses undo folders on other computers and undo values of an unexpected type or size.
+- Only Windows' own libraries are loaded, never files lying next to the app. The tests run with fake libraries beside the program to prove it.
+- Undo data is kept whenever a setting may have changed, even if the elevated part is killed or crashes. If a monitor is unplugged meanwhile, undo names it with its original refresh rate.
+- Undoing the power plan switches back to the earlier plan and deletes the one the app made. A plan the user chose, such as Ultimate Performance, is never replaced.
+- A value the app could not put back later is never replaced.
+- **Known limit:** a harmful program that already runs on the PC could replace the app, or add a file to its folder, before you approve the administrator prompt. The app refuses to ask for permission when it finds a `PCOptimizer.exe.config` next to it, but no check of this kind is complete. This applies to every app that is not installed in Program Files. Keep it in a folder of its own, and get it only from somebody you trust.
+
+## Build it
+
+    powershell -ExecutionPolicy Bypass -File build.ps1 -Test
+
+This uses the compiler included with Windows. The tests only touch their own scratch data, including a throwaway power plan that is never switched to and is deleted again, never real settings, and refuse to run elevated. The build also makes `dist/PCOptimizer.zip`, ready to send: the app plus the note in `share`. To add a setting, add one entry in `src/Catalogue.cs`; its `Level` decides which levels include it. Its text for **More** goes in `src/Details.cs` under the same id; the tests fail if it is missing.
+
+## Before sharing it widely
+
+**Update button.** It stays hidden until you give it an address:
+
+1. Put a small text file on a site you control, reachable over https: `{"Version":"1.0","Page":"https://same-site/where-to-get-it"}`. The page must be on the same site.
+2. Set `Updates.Address` in `src/Tools.cs` to the address of that file, then build.
+
+The button compares versions and offers to open the page. It never downloads a program by itself.
+
+**Signing.** With a code signing certificate installed in Windows:
+
+    .\build.ps1 -SignWith (Get-Item Cert:\CurrentUser\My\<thumbprint>)

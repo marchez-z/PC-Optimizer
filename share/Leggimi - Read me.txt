@@ -1,0 +1,27 @@
+﻿PC OPTIMIZER
+
+ITALIANO
+1. Estrai questo zip in una cartella vuota, poi apri PCOptimizer.exe.
+2. Windows potrebbe mostrare "PC protetto da Windows", perché l'app non è firmata.
+   Se l'hai ricevuta da una persona di cui ti fidi: Ulteriori informazioni, poi Esegui comunque.
+3. Scegli un livello (inizia da Base), controlla l'elenco e premi Applica.
+   Windows può chiederti il permesso di amministratore.
+4. Riavvia il PC se l'app lo consiglia.
+
+Vuoi tornare indietro? Premi Ripristina accanto a un'impostazione, oppure Ripristina tutto.
+Qualcosa non va? Cronologia > Copia rapporto, e incollalo a chi ti ha dato l'app.
+Non aprirla con "Esegui come amministratore": chiede il permesso da sola quando serve.
+Serve Windows 11. L'app non disinstalla nulla, non disattiva l'antivirus e non resta attiva in background.
+
+ENGLISH
+1. Extract this zip into an empty folder, then open PCOptimizer.exe.
+2. Windows may show "Windows protected your PC", because the app is not signed.
+   If you got it from someone you trust: More info, then Run anyway.
+3. Choose a level (start with Basic), check the list and press Apply.
+   Windows may ask for administrator permission.
+4. Restart the PC if the app suggests it.
+
+Want to go back? Press Undo next to a setting, or Undo everything.
+Something wrong? History > Copy report, and paste it to whoever gave you the app.
+Do not use "Run as administrator": the app asks for permission by itself when needed.
+Needs Windows 11. The app uninstalls nothing, does not turn off your antivirus and does not stay in the background.
