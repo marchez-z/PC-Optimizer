@@ -9,6 +9,8 @@ ITALIANO
 3. Scegli un livello (inizia da Base), controlla l'elenco e premi Applica.
    Windows può chiederti il permesso di amministratore.
 4. Riavvia il PC se l'app lo consiglia.
+5. Prima di giocare puoi usare Pulizia RAM: chiude le app che non ti servono e poi può riaprirle.
+   Pulizia cache libera spazio su disco. I file eliminati non si recuperano, ma le app li ricreano.
 
 Vuoi tornare indietro? Premi Ripristina accanto a un'impostazione, oppure Ripristina tutto.
 Qualcosa non va? Cronologia > Copia rapporto, e incollalo a chi ti ha dato l'app.
@@ -25,6 +27,8 @@ ENGLISH
 3. Choose a level (start with Basic), check the list and press Apply.
    Windows may ask for administrator permission.
 4. Restart the PC if the app suggests it.
+5. Before you play you can use RAM cleaner: it closes the apps you do not need and can reopen them later.
+   Cache cleaner frees disk space. Deleted files cannot be put back, but apps make them again.
 
 Want to go back? Press Undo next to a setting, or Undo everything.
 Something wrong? History > Copy report, and paste it to whoever gave you the app.

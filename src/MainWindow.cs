@@ -4,6 +4,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -30,6 +31,7 @@ namespace PCOptimizer
         public class Row { public Tweak Tweak; public bool On, HasUndo; public string Blocked, Current, Proof; }
         public List<Row> Rows = new List<Row>();
         public List<Guide> Guides = new List<Guide>();
+        public List<Check> Checks = new List<Check>();
         /// Icon, label and value of each part of this PC.
         public List<string[]> Specs = new List<string[]>();
         public string ScanOnly;
@@ -52,11 +54,14 @@ namespace PCOptimizer
         {
             // The three slow parts run side by side. All NVIDIA reads stay on this thread.
             Task hardware = Task.Run(new Action(Hardware.Read));
+            Task<SetupCheck.Facts> facts = Task.Run(new Func<SetupCheck.Facts>(SetupCheck.Read));
             RefreshTweak.Ahead = Task.Run(new Func<List<RefreshTweak.Seen>>(RefreshTweak.Look));
             Scan s;
             try { s = Nvidia.ReadTogether(() => { hardware.GetAwaiter().GetResult(); List<Tweak> all = Catalogue.Build(); all.AddRange(Catalogue.Forgotten(all, journal.Ids())); return Of(all, journal); }); }
             finally { RefreshTweak.Ahead = null; }
             s.Guides = Catalogue.Guides();
+            facts.Result.Cards = Hardware.Gpus;
+            s.Checks = SetupCheck.Judge(facts.Result);
             s.ScanOnly = Hardware.ScanOnly();
             s.Specs.Add(new[] { "\uEEA1", Txt.T("Processor", "Processore"), Short(Hardware.Cpu) });
             s.Specs.Add(new[] { "\uE7F4", Txt.T("Graphics", "Grafica"), string.Join("\n", Hardware.Gpus.Select(Short)) });
@@ -82,7 +87,7 @@ namespace PCOptimizer
             new Info { Section = Section.Lighter, Icon = "\uEA99", Title = new Txt("Lighter Windows", "Windows più leggero"), Note = new Txt("Less running in the background. Little or no FPS gain.", "Meno attività in background. Guadagno di FPS minimo o nullo.") },
             new Info { Section = Section.Privacy, Icon = "\uEA18", Title = new Txt("Privacy and ads", "Privacy e pubblicità"), Note = new Txt("Fewer ads and less data sent. No FPS gain.", "Meno pubblicità e meno dati inviati. Nessun guadagno di FPS.") },
             new Info { Section = Section.Games, Icon = "\uE7FC", Title = new Txt("Games", "Giochi"), Note = new Txt("This PC has two graphics cards. Tick games that must always use the faster one.", "Questo PC ha due schede video. Seleziona i giochi che devono usare sempre la più potente.") },
-            new Info { Section = Section.Startup, Icon = "\uE768", Title = new Txt("Startup apps", "App all'avvio"), Note = new Txt("Tick the ones that should stop starting with Windows. They stay installed. The ones already off are at the end.", "Seleziona quelle che non devono avviarsi con Windows. Restano installate. Quelle già disattivate sono in fondo.") }
+            new Info { Section = Section.Startup, Icon = "\uE768", Title = new Txt("Startup apps", "App di avvio"), Note = new Txt("Tick the ones that should stop starting with Windows. They stay installed. The ones already off are at the end.", "Seleziona quelle che non devono avviarsi con Windows. Restano installate. Quelle già disattivate sono in fondo.") }
         };
 
         public readonly Window Window;
@@ -129,9 +134,33 @@ namespace PCOptimizer
         public Action<Window> Opening = d => { };
         public Action<string> OpenTool = exe => Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, exe)) { UseShellExecute = true });
         List<RestorePoint> points;
+        /// Reads the memory and the running apps, closes apps, and opens them again.
+        public Func<Ram.State> LookAtRam = Ram.Look;
+        public Func<List<Ram.App>, Action<string, int, int>, Ram.Report> CloseApps = Ram.Close;
+        public Func<List<Ram.Closed>, List<string>> ReopenApps = Ram.Reopen;
+        /// Measures the disk caches, deletes them, and empties the memory cache as administrator.
+        public Func<List<DiskCache.Item>> LookAtCache = DiskCache.Look;
+        public Func<List<DiskCache.Item>, Action<string, int, int>, DiskCache.Report> CleanCache = DiskCache.Clean;
+        public Func<int> EmptyMemory;
+        /// Finds driver leftovers, and deletes them as administrator: installers, older drivers.
+        public Func<Drivers.State> LookAtDrivers = Drivers.Look;
+        public Func<bool, bool, int> CleanDrivers;
+        Drivers.State drivers;
+        bool oldDrivers;
+        List<DiskCache.Item> caches;
+        DiskCache.Report swept;
+        List<string> playing = new List<string>();
+        string cacheError;
+        bool measuring;
+        Ram.State ram;
+        Ram.Report cleaned;
+        string ramError;
+        bool looking;
+        DateTime looked;
+        readonly Settings.Data choices;
         // Without /f: Windows still lets programs ask about unsaved work.
         public Action RestartPc = () => Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/r /t 0") { UseShellExecute = false, CreateNoWindow = true });
-        public Action<string> OpenPage = page => Process.Start(new ProcessStartInfo(page) { UseShellExecute = true });
+        public Action<string> OpenPage = page => Process.Start(Program.Link(page, Engine.StartedAsAdministrator()));
         public const string LicencePage = "https://github.com/marchez-z/PC-Optimizer/blob/main/LICENSE.txt";
         static string ProfileFilter { get { return Txt.T("PC Optimizer profile", "Profilo di PC Optimizer") + "|*.pcoprofile"; } }
 
@@ -148,10 +177,13 @@ namespace PCOptimizer
             this.engine = engine;
             LoadPoints = () => RestorePoints.Load(engine);
             DeletePoints = ids => RestorePoints.Load(engine, ids);
+            EmptyMemory = engine.EmptyCache;
+            CleanDrivers = engine.CleanDrivers;
             this.memory = memory;
             AskPoint = AskRestorePoint;
             AskWithout = AskWithoutPoint;
             Question = (text, yes, no) => Ask(left => text, 0, yes, no);
+            choices = memory == null ? new Settings.Data() : memory.Now;
             if (memory != null) { level = memory.Level; remembered = new HashSet<string>(memory.Now.Ticked ?? new List<string>()); }
             this.scanner = scanner;
             Window = (Window)XamlReader.Load(Assembly.GetExecutingAssembly().GetManifestResourceStream("MainWindow.xaml"));
@@ -161,6 +193,7 @@ namespace PCOptimizer
             Window.Width = Math.Min(Window.Width, SystemParameters.WorkArea.Width);
             Window.Height = Math.Min(Window.Height, SystemParameters.WorkArea.Height);
             Window.SourceInitialized += (s, e) => DarkTitleBar(Window);
+            Find<ScrollViewer>("NavScroll").SizeChanged += (s, e) => FitMenu();
             Find<Button>("Rescan").Click += async (s, e) => { Say(null, null); last = null; await Refresh(); };
             Find<Button>("Language").Click += async (s, e) => { Txt.Italian = !Txt.Italian; Say(null, null); await Refresh(); };
             Find<Button>("Update").Click += async (s, e) => await LookForUpdate();
@@ -183,6 +216,8 @@ namespace PCOptimizer
             };
             Find<Button>("Licence").Click += (s, e) => { try { OpenPage(LicencePage); } catch (Exception x) { Say(Txt.T("Could not open it: ", "Apertura non riuscita: ") + x.Message, Bad); } };
             Apply.Click += async (s, e) => await ApplySelected();
+            // Apps were opened or closed while another window was in front.
+            Window.Activated += async (s, e) => { if (page == "cache" && !busy && DateTime.UtcNow - looked > TimeSpan.FromSeconds(3)) await ReadCache(); else if (page == "ram" && !busy && DateTime.UtcNow - looked > TimeSpan.FromSeconds(3)) await ReadRam(); };
             Window.Closing += (s, e) =>
             {
                 if (busy && !scanning) { e.Cancel = true; Say(Txt.T("Still working. You can close the window as soon as it is done.", "Operazione in corso. Potrai chiudere la finestra appena finisce."), Warn); }
@@ -212,8 +247,8 @@ namespace PCOptimizer
             other.Content = Txt.T("IT", "EN");
             other.ToolTip = Txt.T("Passa all'italiano", "Switch to English");
             AutomationProperties.SetName(other, (string)other.ToolTip);
-            Find<TextBlock>("SearchText").Text = Txt.T("Search settings", "Cerca impostazioni");
-            AutomationProperties.SetName(Find<TextBox>("Search"), Txt.T("Search settings", "Cerca impostazioni"));
+            Find<TextBlock>("SearchText").Text = Txt.T("Search", "Cerca");
+            AutomationProperties.SetName(Find<TextBox>("Search"), Txt.T("Search settings and tools", "Cerca impostazioni e strumenti"));
             Button update = Find<Button>("Update");
             update.Content = Labelled("\uE896", Txt.T("Check for updates", "Cerca aggiornamenti"));
             update.Visibility = Updates.Address == "" ? Visibility.Collapsed : Visibility.Visible;
@@ -274,7 +309,24 @@ namespace PCOptimizer
             m.Text = text ?? "";
             m.Foreground = colour ?? Soft;
             m.Visibility = text == null ? Visibility.Collapsed : Visibility.Visible;
+            ShowBar();
             if (text != null) Announce(m);
+        }
+
+        /// Apply is only for ticked settings. Next to a tool's own button it raises the question which one to press.
+        void ShowBar()
+        {
+            bool past = page == "history", tool = past || new[] { "check", "ram", "cache", "points", "profiles", "guides" }.Contains(page);
+            bool bar = !tool || past && Find<Button>("UndoAll").Visibility == Visibility.Visible;
+            Apply.Visibility = Find<StackPanel>("Choice").Visibility = tool ? Visibility.Collapsed : Visibility.Visible;
+            Find<DockPanel>("ApplyBar").Visibility = bar ? Visibility.Visible : Visibility.Collapsed;
+            TextBlock m = Find<TextBlock>("Message");
+            m.Margin = new Thickness(0, 0, 0, bar ? 12 : 0);
+            // Emptied, not collapsed: WPF does not always measure what is inside again when a collapsed part comes back.
+            bool any = bar || m.Visibility == Visibility.Visible;
+            Border footer = Find<Border>("Footer");
+            footer.Padding = any ? new Thickness(32, 16, 32, 18) : new Thickness();
+            footer.BorderThickness = new Thickness(0, any ? 1 : 0, 0, 0);
         }
 
         /// WPF tells screen readers about a changed message only when asked to.
@@ -335,6 +387,7 @@ namespace PCOptimizer
             Button undo = Find<Button>("UndoAll");
             undo.IsEnabled = !busy;
             undo.Visibility = scan != null && scan.Rows.Any(r => r.HasUndo) ? Visibility.Visible : Visibility.Collapsed;
+            ShowBar();
             if (plan == null || busy) return;
             foreach (KeyValuePair<Level, RadioButton> c in cards) c.Value.IsChecked = c.Key == level;
             foreach (Info i in Sections) if (marks.ContainsKey(i.Section)) Mark(i, chosen.Count(t => t.Section == i.Section));
@@ -504,7 +557,10 @@ namespace PCOptimizer
         {
             page = key;
             LeaveSearch();
+            ShowBar();
             Find<ContentControl>("Page").Content = pages[key];
+            if (key == "ram" && !busy) { Task reading = ReadRam(); }
+            if (key == "cache" && !busy) { Task reading = ReadCache(); }
             menu[key].IsChecked = true;
             menu[key].BringIntoView();
             Find<ScrollViewer>("Scroll").ScrollToTop();
@@ -516,6 +572,7 @@ namespace PCOptimizer
             foreach (IDictionary d in new IDictionary[] { boxes, pages, menu, marks, cards }) d.Clear();
             groups.Clear();
             found = null;
+            ToolsToFind();
             Page("home", "\uE80F", Txt.T("Home", "Home"), Home(), null);
             if (last != null) Page("result", "\uE73E", Txt.T("Result", "Risultato"), ResultPage(last, lastWasUndo), null);
             foreach (Info i in Sections)
@@ -529,9 +586,43 @@ namespace PCOptimizer
             TextBlock tools = Text(Txt.T("Tools", "Strumenti"), Soft, 12);
             tools.Margin = new Thickness(13, 14, 0, 6);
             Find<StackPanel>("Nav").Children.Add(tools);
+            if (scan.Checks.Count > 0) Checks();
+            Page("ram", "\uEEA0", Txt.T("RAM cleaner", "Pulizia RAM"), RamPage(), null);
+            Page("cache", "\uEDA2", Txt.T("Cache cleaner", "Pulizia cache"), CachePage(), null);
             Page("history", "\uE81C", Txt.T("History", "Cronologia"), HistoryPage(), null);
             Page("points", "\uE74E", Txt.T("Restore points", "Punti di ripristino"), PointsPage(), null);
             Page("profiles", "\uE72D", Txt.T("Profiles", "Profili"), ProfilesPage(), null);
+            FitMenu();
+        }
+
+        /// Entries move closer together in a low window, so the tools at the end stay in sight as long as possible.
+        void FitMenu()
+        {
+            if (menu.Count == 0) return;
+            double room = (Find<ScrollViewer>("NavScroll").ActualHeight - 40) / menu.Count;
+            double space = Math.Max(5, Math.Min(9, Math.Floor((room - 21) / 2)));
+            foreach (RadioButton b in menu.Values) b.Padding = new Thickness(10, space, 10, space);
+        }
+
+        /// The tools have no ticks to find, so the search offers to open them.
+        void ToolsToFind()
+        {
+            StackPanel list = new StackPanel();
+            Group group = new Group { Page = list };
+            list.Children.Add(Header(Txt.T("Tools", "Strumenti"), Txt.T("Each has its own button and does nothing until you press it.", "Ognuno ha il suo pulsante e non fa nulla finché non lo premi."), null));
+            Action<string, Txt, Txt, string> add = (key, title, what, also) =>
+            {
+                Button open = new Button { Content = Txt.T("Open", "Apri"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0), Tag = "open:" + key };
+                AutomationProperties.SetName(open, Txt.T("Open: ", "Apri: ") + title);
+                open.Click += (s, e) => { Say(standing, Warn); Show(key); menu[key].Focus(); };
+                group.Add(list, Card(Words(title.ToString(), what.ToString()), open), title, what, new Txt(also, ""));
+            };
+            add("ram", new Txt("RAM cleaner", "Pulizia RAM"), new Txt("Closes the apps you do not need before you play.", "Chiude le app che non ti servono prima di giocare."), "memory memoria free libera close chiudi");
+            add("cache", new Txt("Cache cleaner", "Pulizia cache"), new Txt("Frees disk space, removes driver leftovers and resets shaders.", "Libera spazio su disco, elimina i resti dei driver e azzera gli shader."), "clean pulisci files file temp ssd stutter scatti");
+            add("history", new Txt("History", "Cronologia"), new Txt("What this app changed and when, with a report to copy.", "Cosa ha modificato l'app e quando, con un rapporto da copiare."), "undo ripristina log help aiuto");
+            add("points", new Txt("Restore points", "Punti di ripristino"), new Txt("Windows' own way back.", "Il modo di Windows per tornare indietro."), "undo annulla backup system restore configurazione");
+            add("profiles", new Txt("Profiles", "Profili"), new Txt("Save your setup or load a friend's.", "Salva la tua configurazione o carica quella di un amico."), "share condividi chris titus export import esporta importa");
+            groups.Add(group);
         }
 
         void Guides()
@@ -544,6 +635,23 @@ namespace PCOptimizer
             group.Page = list;
             groups.Add(group);
             Page("guides", "\uE82D", title, list, null);
+        }
+
+        /// What no setting can fix. Only read, like the scan itself.
+        void Checks()
+        {
+            Group group = new Group();
+            string title = Txt.T("PC check", "Controllo del PC");
+            int look = scan.Checks.Count(c => !c.Fine);
+            StackPanel list = new StackPanel();
+            list.Children.Add(Header(title, look == 0 ? Txt.T("Nothing needs your attention. The app only reads this and changes nothing.", "Niente richiede la tua attenzione. L'app legge soltanto e non modifica nulla.")
+                : Txt.T("Worth a look: ", "Da controllare: ") + look + Txt.T(". The app only reads this and changes nothing.", ". L'app legge soltanto e non modifica nulla."), null));
+            foreach (Check c in scan.Checks) group.Add(list, GuideRow(c), c.Title, c.Text);
+            group.Page = list;
+            groups.Add(group);
+            Border mark = look == 0 ? null : Pill(look.ToString(), Warn);
+            Page("check", "\uE9D9", title, list, mark);
+            if (look > 0) AutomationProperties.SetName(menu["check"], title + ", " + look + Txt.T(" worth a look", " da controllare"));
         }
 
         void Page(string key, string icon, string title, UIElement content, UIElement mark)
@@ -584,7 +692,9 @@ namespace PCOptimizer
             List<Scan.Row> own = scan.Rows.Where(r => r.Tweak.Section != Section.Games && r.Tweak.Section != Section.Startup && r.Blocked == null).ToList();
             StackPanel stat = new StackPanel { Margin = new Thickness(24, 4, 0, 0), Width = 190 };
             stat.Children.Add(Text(own.Count(r => r.On) + Txt.T(" of ", " su ") + own.Count + Txt.T(" already active", " già attive"), White, 14, true));
-            stat.Children.Add(new ProgressBar { Maximum = Math.Max(1, own.Count), Value = own.Count(r => r.On), Height = 6, BorderThickness = new Thickness(0), Background = Line, Foreground = Paint("#B44CFF"), Margin = new Thickness(0, 8, 0, 0) });
+            ProgressBar done = new ProgressBar { Maximum = Math.Max(1, own.Count), Value = own.Count(r => r.On), Height = 6, BorderThickness = new Thickness(0), Background = Line, Foreground = Paint("#B44CFF"), Margin = new Thickness(0, 8, 0, 0) };
+            AutomationProperties.SetName(done, Txt.T("Settings already active", "Impostazioni già attive"));
+            stat.Children.Add(done);
             p.Children.Add(Header(Txt.T("Choose your level", "Scegli il tuo livello"), Txt.T("Pick one, check the list, press Apply. You can undo everything.", "Scegline uno, controlla la lista, premi Applica. Puoi sempre ripristinare tutto."), stat));
 
             List<Tweak> lost = scan.Rows.Where(r => r.HasUndo && CanPick(r)).Select(r => r.Tweak).ToList();
@@ -761,6 +871,7 @@ namespace PCOptimizer
                 DockPanel line = new DockPanel();
                 TextBlock mark = Icon(good ? "\uE73E" : "\uE783", good ? Good : Bad, 18);
                 mark.Margin = new Thickness(0, 0, 14, 0);
+                AutomationProperties.SetName(mark, good ? Txt.T("Done", "Riuscita") : Txt.T("Not done", "Non riuscita"));
                 line.Children.Add(mark);
                 StackPanel words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 words.Children.Add(Text(r.Tweak.Title.ToString(), White, 14.5, true));
@@ -787,12 +898,13 @@ namespace PCOptimizer
             StackPanel words = new StackPanel();
             words.Children.Add(Text(t.Title.ToString(), White, 14.5, true));
             if (t.Why.ToString() != "") words.Children.Add(Text(t.Why.ToString(), Soft, 13));
-            string raw = r.Blocked ?? (string.IsNullOrEmpty(r.Proof) ? r.Current : r.Proof), state = r.Blocked == null && raw == r.Proof ? History.Plain(raw, false) : raw;
+            bool only = t is TaskStartup;
+            string raw = only ? r.Current : r.Blocked ?? (string.IsNullOrEmpty(r.Proof) ? r.Current : r.Proof), state = r.Blocked == null && raw == r.Proof ? History.Plain(raw, false) : raw;
             // The green check already says it.
             if (r.On && state != null && state.StartsWith(Txt.T("Already ", "Già "))) state = null;
             if (!string.IsNullOrEmpty(state))
             {
-                TextBlock s = Text(state, r.Blocked != null ? Warn : Paint("#8F84A6"), 12.5);
+                TextBlock s = Text(state, r.Blocked != null && !only ? Warn : Paint("#8F84A6"), 12.5);
                 s.Margin = new Thickness(0, 3, 0, 0);
                 if (state != raw) s.ToolTip = raw;
                 if (t.Section == Section.Startup || t.Section == Section.Games) { s.TextWrapping = TextWrapping.NoWrap; s.TextTrimming = TextTrimming.CharacterEllipsis; s.ToolTip = state; }
@@ -807,8 +919,8 @@ namespace PCOptimizer
 
             StackPanel side = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0) };
             bool starts = t.Section == Section.Startup;
-            string badge = starts && r.On ? (r.HasUndo ? Txt.T("Turned off by this app", "Disattivata dall'app") : Txt.T("Already off", "Già disattivata")) : starts && r.HasUndo ? Txt.T("Starts again", "Si avvia di nuovo") : r.HasUndo ? (r.On ? Txt.T("Active, set by this app", "Attivo, impostato dall'app") : Txt.T("No longer active", "Non più attivo")) : r.On ? Txt.T("Active", "Attivo") : r.Blocked != null ? Txt.T("Skip", "Da saltare") : t.Section == Section.Startup || t.Section == Section.Games ? "" : t.Level == Level.Extra ? Txt.T("Extra", "Extra") : LevelName(t.Level);
-            if (badge != "") side.Children.Add(Pill(badge, r.On ? Good : r.HasUndo || r.Blocked != null ? Warn : Accent));
+            string badge = starts && r.On ? (r.HasUndo ? Txt.T("Turned off by this app", "Disattivata dall'app") : Txt.T("Already off", "Già disattivata")) : starts && r.HasUndo ? Txt.T("Starts again", "Si avvia di nuovo") : r.HasUndo ? (r.On ? Txt.T("Active, set by this app", "Attivo, impostato dall'app") : Txt.T("No longer active", "Non più attivo")) : r.On ? Txt.T("Active", "Attivo") : only ? Txt.T("Only shown", "Solo mostrata") : r.Blocked != null ? Txt.T("Skip", "Da saltare") : t.Section == Section.Startup || t.Section == Section.Games ? "" : t.Level == Level.Extra ? Txt.T("Extra", "Extra") : LevelName(t.Level);
+            if (badge != "") side.Children.Add(Pill(badge, r.On ? Good : r.HasUndo || r.Blocked != null && !only ? Warn : Accent));
             List<string> needs = new List<string>();
             if (t.Admin) needs.Add(Txt.T("Needs administrator", "Serve amministratore"));
             if (t.Restart) needs.Add(Txt.T("Needs a restart", "Richiede riavvio"));
@@ -909,6 +1021,7 @@ namespace PCOptimizer
             h.Margin = new Thickness(0, 18, 0, 20);
             p.Children.Add(h);
             workBar = new ProgressBar { Height = 6, BorderThickness = new Thickness(0), Background = Line, Foreground = Paint("#B44CFF"), IsIndeterminate = true };
+            AutomationProperties.SetName(workBar, title);
             p.Children.Add(workBar);
             workText = Text(text, Soft, 14);
             workText.TextAlignment = TextAlignment.Center;
@@ -954,6 +1067,7 @@ namespace PCOptimizer
             if (scan == null || busy && page != "search") return;
             if (words.Length == 0) { if (found != null || page == "search") Show("home"); return; }
             page = "search";
+            ShowBar();
             foreach (RadioButton b in menu.Values) b.IsChecked = false;
             ContentControl host = Find<ContentControl>("Page");
             host.Content = null;
@@ -982,6 +1096,398 @@ namespace PCOptimizer
 
         // ----- tools -----
 
+        static string Gb(long bytes) { return (bytes / 1073741824.0).ToString("0.0", CultureInfo.GetCultureInfo(Txt.Italian ? "it-IT" : "en-US")) + " GB"; }
+        static string Size(long bytes) { return bytes >= 1 << 30 ? Gb(bytes) : bytes == 0 ? "0 MB" : Math.Max(1, bytes >> 20) + " MB"; }
+
+        bool RamTicked(Ram.App a) { return Ram.Wanted(a, choices.RamClose ?? new List<string>(), choices.RamKeep ?? new List<string>()); }
+
+        /// Remembered at once: many people close this app right before they play.
+        void RamChoose(Ram.App a, bool close)
+        {
+            List<string> yes = choices.RamClose ?? (choices.RamClose = new List<string>()), no = choices.RamKeep ?? (choices.RamKeep = new List<string>());
+            yes.Remove(a.Id); no.Remove(a.Id);
+            (close ? yes : no).Add(a.Id);
+            if (memory != null) memory.Save();
+        }
+
+        /// Looks again and redraws the page. Reading takes a moment, so it never holds up the window.
+        async Task ReadRam()
+        {
+            if (looking) return;
+            looking = true;
+            try { ram = await Task.Run(LookAtRam); ramError = null; }
+            catch (Exception e) { ram = null; ramError = e.Message; }
+            finally { looking = false; looked = DateTime.UtcNow; }
+            if (!busy) DrawRam();
+        }
+
+        void DrawRam() { Redraw("ram", RamPage); }
+
+        /// Replaces a page that may be on the screen right now.
+        void Redraw(string key, Func<UIElement> make)
+        {
+            if (!pages.ContainsKey(key)) return;
+            pages[key] = make();
+            ContentControl host = Find<ContentControl>("Page");
+            if (page != key) return;
+            // Whoever is using the keyboard stays where they were.
+            FrameworkElement on = Keyboard.FocusedElement as FrameworkElement;
+            string at = on != null && host.IsKeyboardFocusWithin ? on.Tag as string : null;
+            ScrollViewer scroll = Find<ScrollViewer>("Scroll");
+            double place = scroll.VerticalOffset;
+            host.Content = pages[key];
+            Window.UpdateLayout();
+            FrameworkElement back = at == null ? null : Tagged(host, at);
+            if (back != null) back.Focus();
+            // WPF scrolls to whatever gets the focus. The user may have scrolled on since, so stay there.
+            scroll.ScrollToVerticalOffset(place);
+        }
+
+        static FrameworkElement Tagged(DependencyObject o, string tag)
+        {
+            FrameworkElement f = o as FrameworkElement;
+            if (f != null && f.Focusable && f.Tag as string == tag) return f;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) { f = Tagged(VisualTreeHelper.GetChild(o, i), tag); if (f != null) return f; }
+            return null;
+        }
+
+        UIElement RamPage()
+        {
+            StackPanel p = new StackPanel();
+            p.Children.Add(Header(Txt.T("RAM cleaner", "Pulizia RAM"), Txt.T("Press Clean RAM before you play: it closes the apps ticked below. It never runs by itself.", "Premi Pulisci RAM prima di giocare: chiude le app selezionate qui sotto. Non si avvia mai da sola."), null));
+            if (ram == null)
+            {
+                p.Children.Add(Box(Text(ramError == null ? Txt.T("Reading the memory...", "Lettura della memoria...") : Txt.T("Could not read the memory: ", "Lettura della memoria non riuscita: ") + ramError, ramError == null ? Soft : Bad, 14)));
+                return p;
+            }
+            List<Ram.App> chosen = ram.Apps.Where(RamTicked).ToList();
+            StackPanel top = new StackPanel();
+            TextBlock free = Text(Gb(ram.Free) + Txt.T(" free of ", " liberi su ") + Math.Round(ram.Total / 1073741824.0) + " GB", Brushes.White, 24, true);
+            TextOptions.SetTextFormattingMode(free, TextFormattingMode.Ideal);
+            top.Children.Add(free);
+            int enough = Ram.Enough(ram);
+            top.Children.Add(Text(enough == 2 ? Txt.T("There is plenty. Cleaning will hardly change your FPS.", "Ce n'è in abbondanza. La pulizia cambierà poco o nulla negli FPS.")
+                : enough == 1 ? Txt.T("Enough for most games. Cleaning can help the biggest ones.", "Basta per la maggior parte dei giochi. La pulizia può aiutare quelli più pesanti.")
+                : Txt.T("Nearly full. Games may stutter: cleaning can help.", "Quasi piena. I giochi possono andare a scatti: la pulizia può aiutare."), enough == 2 ? Good : enough == 1 ? Soft : Warn, 14));
+            ProgressBar used = new ProgressBar { Maximum = Math.Max(1, ram.Total), Value = ram.Total - ram.Free, Height = 6, BorderThickness = new Thickness(0), Background = Line, Foreground = enough == 0 ? Warn : Paint("#B44CFF"), Margin = new Thickness(0, 12, 0, 16) };
+            AutomationProperties.SetName(used, Txt.T("Memory in use", "Memoria in uso"));
+            top.Children.Add(used);
+            Button clean = new Button { Content = Txt.T("Clean RAM", "Pulisci RAM"), Style = (Style)Window.FindResource("Primary"), HorizontalAlignment = HorizontalAlignment.Left, Tag = "clean", IsEnabled = chosen.Count > 0 && scan.ScanOnly == null };
+            clean.Click += async (s, e) => await CleanRam(chosen);
+            top.Children.Add(clean);
+            TextBlock what = Text(chosen.Count == 0 ? Txt.T("No app to close. Tick one below if you want to.", "Nessuna app da chiudere. Se vuoi, selezionane una qui sotto.")
+                : (chosen.Count == 1 ? Txt.T("Closes 1 app, about ", "Chiude 1 app, circa ") : Txt.T("Closes ", "Chiude ") + chosen.Count + Txt.T(" apps, about ", " app, circa ")) + Size(chosen.Sum(a => a.Bytes)) + ": " + string.Join(", ", chosen.Select(a => a.Name)) + ".", Soft, 13);
+            what.Margin = new Thickness(0, 10, 0, 0);
+            top.Children.Add(what);
+            Border box = Box(top);
+            box.Padding = new Thickness(22, 18, 22, 18);
+            p.Children.Add(box);
+
+            if (cleaned != null) p.Children.Add(CleanedCard());
+            else if (CanReopen()) p.Children.Add(Card(Words(Txt.T("Closed by the last cleaning", "Chiuse dall'ultima pulizia"), string.Join(", ", choices.Closed.Select(c => c.Name))), ReopenButton()));
+
+            p.Children.Add(MemoryCacheCard());
+
+            if (ram.Apps.Count > 0) p.Children.Add(Subtitle(Txt.T("Tick what may be closed", "Seleziona cosa si può chiudere")));
+            foreach (Ram.App a in ram.Apps) p.Children.Add(RamRow(a));
+            TextBlock never = Text(Txt.T("Never closed: games, anti-cheat, antivirus, drivers and Windows itself.", "Mai chiusi: giochi, anti-cheat, antivirus, driver e Windows stesso.") + (ram.Games.Count == 0 ? "" : Txt.T(" Running now: ", " In esecuzione ora: ") + string.Join(", ", ram.Games) + "."), Soft, 13);
+            never.Margin = new Thickness(2, 10, 0, 0);
+            p.Children.Add(never);
+            return p;
+        }
+
+        static StackPanel Words(string title, string text, Brush colour = null)
+        {
+            StackPanel w = new StackPanel();
+            w.Children.Add(Text(title, colour ?? White, 14.5, true));
+            if (!string.IsNullOrEmpty(text)) w.Children.Add(Text(text, Soft, 13));
+            return w;
+        }
+
+        Border RamRow(Ram.App a)
+        {
+            string note = a.Locked ?? (a.Known == null ? Txt.T("PC Optimizer does not know this app. Tick it only if you can do without it.", "PC Optimizer non conosce questa app. Selezionala solo se puoi farne a meno.") : a.Known.Note == null ? null : a.Known.Note.ToString());
+            // Chrome and its relatives forget every window but the last when they are closed one by one.
+            if (a.Locked == null && a.Windows > 1 && a.Known != null && a.Known.Browser && a.Known.Open != "") note += Txt.T(" It has ", " Ha ") + a.Windows + Txt.T(" windows: only one comes back when you reopen it, the others are in its history.", " finestre: riaprendolo ne torna solo una, le altre sono nella cronologia.");
+            CheckBox tick = new CheckBox { Content = Words(a.Name, note), IsChecked = RamTicked(a), IsEnabled = a.Locked == null, Tag = "ram:" + a.Id };
+            AutomationProperties.SetName(tick, a.Name + ", " + Size(a.Bytes) + (note == null ? "" : ". " + note));
+            RoutedEventHandler changed = (s, e) => { RamChoose(a, tick.IsChecked == true); DrawRam(); };
+            tick.Checked += changed;
+            tick.Unchecked += changed;
+            return Card(tick, Pill(Size(a.Bytes), a.Bytes >= 500 << 20 ? White : Soft));
+        }
+
+        UIElement CleanedCard()
+        {
+            StackPanel w = new StackPanel();
+            long gain = cleaned.After - cleaned.Before;
+            w.Children.Add(Text(cleaned.Closed.Count == 0 ? Txt.T("Nothing was closed", "Nessuna app chiusa") : Gb(cleaned.Before) + "  \u2192  " + Gb(cleaned.After) + Txt.T(" free", " liberi"), cleaned.Closed.Count == 0 ? Warn : Good, 17, true));
+            if (cleaned.Closed.Count > 0)
+            {
+                w.Children.Add(Text(Txt.T("Closed: ", "Chiuse: ") + string.Join(", ", cleaned.Closed.Select(c => c.Name)) + ".", White, 13));
+                if (gain < 100 << 20) w.Children.Add(Text(Txt.T("The free memory hardly changed: other programs took it meanwhile.", "La memoria libera è cambiata poco: nel frattempo l'hanno usata altri programmi."), Soft, 13));
+            }
+            List<string> earlier = CanReopen() ? choices.Closed.Where(c => cleaned.Closed.All(n => n.Exe != c.Exe)).Select(c => c.Name).ToList() : new List<string>();
+            if (earlier.Count > 0) w.Children.Add(Text(Txt.T("Closed earlier: ", "Chiuse prima: ") + string.Join(", ", earlier) + ".", Soft, 13));
+            if (cleaned.Asking.Count > 0) w.Children.Add(Text(Txt.T("Still open, perhaps with a question for you: ", "Ancora aperte, forse con una domanda per te: ") + string.Join(", ", cleaned.Asking) + ".", Warn, 13));
+            if (cleaned.Running.Count > 0) w.Children.Add(Text(Txt.T("Still running in the background: ", "Ancora attive in background: ") + string.Join(", ", cleaned.Running) + ".", Warn, 13));
+            return Card(w, CanReopen() ? ReopenButton() : (UIElement)new StackPanel());
+        }
+
+        UIElement MemoryCacheCard()
+        {
+            Button b = new Button { Content = Txt.T("Empty it", "Svuotala"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0), Tag = "memory-cache", IsEnabled = scan.ScanOnly == null };
+            AutomationProperties.SetName(b, Txt.T("Empty Windows' memory cache", "Svuota la cache in memoria di Windows"));
+            b.Click += async (s, e) => await EmptyMemoryCache();
+            return Card(Words(Txt.T("Windows' memory cache: ", "Cache in memoria di Windows: ") + Gb(ram.Cache), Txt.T("Files you used before, kept ready. Already counted as free above, because games get this memory when they need it. Emptying it rarely helps, and the next things you open load slower. Do not do it during a match. Needs administrator.",
+                "File già usati, tenuti pronti. Sopra è già contata come libera, perché i giochi ricevono questa memoria quando serve. Svuotarla aiuta di rado, e le prossime cose che apri si caricano più lentamente. Non farlo durante una partita. Serve amministratore.")), b);
+        }
+
+        async Task EmptyMemoryCache()
+        {
+            SetBusy(true);
+            Say(Txt.T("Waiting for your permission...", "In attesa del tuo permesso..."), Soft);
+            long before = ram.Cache;
+            int flags = 0;
+            string error = null;
+            try { flags = await Task.Run(EmptyMemory); ram = await Task.Run(LookAtRam); }
+            catch (Exception e) { error = e.Message; }
+            finally { SetBusy(false); }
+            DrawRam();
+            if (error == null && flags != Engine.Cancelled && (flags & Engine.BitTweakFailed) != 0) error = Txt.T("Windows error ", "errore di Windows ") + (flags >> 8 & 0xFFFF);
+            if (error != null) Say(Txt.T("Could not empty the memory cache: ", "Svuotamento della cache non riuscito: ") + error + ".", Bad);
+            else if (flags == Engine.Cancelled) Say(Txt.T("You declined, so the memory cache was not emptied.", "Hai rifiutato, quindi la cache in memoria non è stata svuotata."), Warn);
+            else Say(Txt.T("Memory cache: ", "Cache in memoria: ") + Gb(before) + "  \u2192  " + Gb(ram.Cache) + Txt.T(". Windows fills it again as you use the PC.", ". Windows la riempie di nuovo mentre usi il PC."), Good);
+        }
+
+        // ----- cache cleaner -----
+
+        bool CacheTicked(DiskCache.Item i) { return DiskCache.Wanted(i, choices.CacheClean ?? new List<string>(), choices.CacheKeep ?? new List<string>()); }
+
+        async Task ReadCache()
+        {
+            if (measuring) return;
+            measuring = true;
+            try { caches = await Task.Run(LookAtCache); playing = (await Task.Run(LookAtRam)).Games; cacheError = null; }
+            catch (Exception e) { caches = null; cacheError = e.Message; }
+            // The rest of the page works without this part.
+            try { drivers = await Task.Run(LookAtDrivers); } catch (Exception) { drivers = null; }
+            measuring = false;
+            looked = DateTime.UtcNow;
+            if (!busy) Redraw("cache", CachePage);
+        }
+
+        UIElement CachePage()
+        {
+            StackPanel p = new StackPanel();
+            p.Children.Add(Header(Txt.T("Cache cleaner", "Pulizia cache"), Txt.T("Frees disk space. It does not raise FPS. Deleted files cannot be put back, but apps make them again.", "Libera spazio su disco. Non aumenta gli FPS. I file eliminati non si recuperano, ma le app li ricreano."), null));
+            if (caches == null)
+            {
+                p.Children.Add(Box(Text(cacheError == null ? Txt.T("Measuring...", "Misurazione...") : Txt.T("Could not measure the caches: ", "Misurazione delle cache non riuscita: ") + cacheError, cacheError == null ? Soft : Bad, 14)));
+                return p;
+            }
+            List<DiskCache.Item> chosen = caches.Where(CacheTicked).ToList();
+            StackPanel top = new StackPanel();
+            TextBlock much = Text(chosen.Count == 0 ? Txt.T("Nothing to clean", "Niente da pulire") : Size(chosen.Sum(i => i.Bytes)) + Txt.T(" can be freed", " da liberare"), Brushes.White, 24, true);
+            TextOptions.SetTextFormattingMode(much, TextFormattingMode.Ideal);
+            much.Margin = new Thickness(0, 0, 0, 14);
+            top.Children.Add(much);
+            Button clean = new Button { Content = Txt.T("Clean cache", "Pulisci cache"), Style = (Style)Window.FindResource("Primary"), HorizontalAlignment = HorizontalAlignment.Left, Tag = "sweep", IsEnabled = chosen.Count > 0 && scan.ScanOnly == null };
+            clean.Click += async (s, e) => await Sweep(chosen);
+            top.Children.Add(clean);
+            Border box = Box(top);
+            box.Padding = new Thickness(22, 18, 22, 18);
+            p.Children.Add(box);
+
+            if (swept != null)
+            {
+                StackPanel w = new StackPanel();
+                w.Children.Add(Text(Size(swept.Freed) + Txt.T(" deleted", " eliminati"), Good, 17, true));
+                if (swept.Kept > 0) w.Children.Add(Text(Txt.T("In use, so left alone: ", "In uso, quindi non toccati: ") + Size(swept.Kept) + ".", Soft, 13));
+                if (swept.Open.Count > 0) w.Children.Add(Text(Txt.T("Skipped because they are open: ", "Saltate perché aperte: ") + string.Join(", ", swept.Open) + ".", Warn, 13));
+                p.Children.Add(Box(w));
+            }
+
+            List<DiskCache.Item> shown = caches.Where(i => !i.Shaders && DiskCache.Listed(i)).OrderByDescending(i => i.Bytes).ToList();
+            if (shown.Count > 0) p.Children.Add(Subtitle(Txt.T("Tick what may be deleted", "Seleziona cosa si può eliminare")));
+            foreach (DiskCache.Item i in shown) p.Children.Add(CacheRow(i));
+
+            if (drivers != null && (drivers.Files >= 1 << 20 || drivers.Old.Count > 0)) DriverPart(p);
+            else if (drivers != null && drivers.Restart) p.Children.Add(Box(Text(Txt.T("A graphics driver is waiting for a restart. Restart the PC to see what is left over from older ones.", "Un driver video aspetta un riavvio. Riavvia il PC per vedere cosa resta di quelli precedenti."), Soft, 13)));
+
+            DiskCache.Item shaders = caches.Single(i => i.Shaders);
+            if (DiskCache.Listed(shaders))
+            {
+                p.Children.Add(Subtitle(Txt.T("A game stutters or shows glitches?", "Un gioco va a scatti o mostra difetti grafici?")));
+                Button reset = new Button { Content = Txt.T("Reset shaders", "Azzera shader"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0), Tag = "shaders", IsEnabled = playing.Count == 0 && scan.ScanOnly == null };
+                reset.Click += async (s, e) =>
+                {
+                    if (Question(Txt.T("Reset the shader cache?\n\nIt can fix stutter or glitches that started after a driver or game update. Games build it again, so at first they load slower and may stutter more.",
+                        "Azzerare la cache degli shader?\n\nPuò risolvere scatti o difetti grafici comparsi dopo un aggiornamento dei driver o del gioco. I giochi la ricreano: all'inizio si caricano più lentamente e possono andare più a scatti."), Txt.T("Reset", "Azzera"), Txt.T("Cancel", "Annulla"))) await Sweep(new List<DiskCache.Item> { shaders });
+                };
+                p.Children.Add(Card(Words(Txt.T("Shader cache: ", "Cache degli shader: ") + Size(shaders.Bytes), playing.Count > 0 ? Txt.T("Close the game first: ", "Prima chiudi il gioco: ") + string.Join(", ", playing) + "."
+                    : Txt.T("Try it only when the problem began after a driver or game update. If all is well, leave it: games need it to run smoothly.", "Provalo solo se il problema è iniziato dopo un aggiornamento dei driver o del gioco. Se va tutto bene, lasciala: serve ai giochi per essere fluidi.")), reset));
+            }
+            TextBlock never = Text(Txt.T("Never touched: passwords, logins, history, downloads, the Recycle Bin, saved games and the registry.", "Mai toccati: password, accessi, cronologia, download, Cestino, salvataggi dei giochi e registro."), Soft, 13);
+            never.Margin = new Thickness(2, 10, 0, 0);
+            p.Children.Add(never);
+            return p;
+        }
+
+        Border CacheRow(DiskCache.Item i)
+        {
+            string note = i.Open ? Txt.T("Open now. Close it first, for example with RAM cleaner.", "Ora è aperta. Prima chiudila, per esempio con Pulizia RAM.") : i.Note.ToString();
+            CheckBox tick = new CheckBox { Content = Words(i.Name.ToString(), note), IsChecked = CacheTicked(i), IsEnabled = !i.Open, Tag = "cache:" + i.Id };
+            AutomationProperties.SetName(tick, i.Name + ", " + Size(i.Bytes) + ". " + note);
+            RoutedEventHandler changed = (s, e) =>
+            {
+                List<string> yes = choices.CacheClean ?? (choices.CacheClean = new List<string>()), no = choices.CacheKeep ?? (choices.CacheKeep = new List<string>());
+                yes.Remove(i.Id); no.Remove(i.Id);
+                (tick.IsChecked == true ? yes : no).Add(i.Id);
+                if (memory != null) memory.Save();
+                Redraw("cache", CachePage);
+            };
+            tick.Checked += changed;
+            tick.Unchecked += changed;
+            return Card(tick, Pill(Size(i.Bytes), i.Bytes >= 500 << 20 ? White : Soft));
+        }
+
+        void DriverPart(StackPanel p)
+        {
+            bool files = drivers.Files >= 1 << 20 && !(choices.CacheKeep ?? new List<string>()).Contains("driver-files"), old = oldDrivers && drivers.Old.Count > 0;
+            p.Children.Add(Subtitle(Txt.T("Graphics driver leftovers", "Resti dei driver video")));
+            if (drivers.Files >= 1 << 20)
+                p.Children.Add(DriverRow("driver-files", Txt.T("Used driver installers", "Programmi di installazione dei driver già usati"), Txt.T("Older than a week. Your driver stays installed. Repairing it, or going back to one in the NVIDIA App, may need a new download.", "Più vecchi di una settimana. Il driver resta installato. Per ripararlo, o per tornare a uno precedente dalla NVIDIA App, potrebbe servire un nuovo download."), drivers.Files, files, on =>
+                {
+                    List<string> no = choices.CacheKeep ?? (choices.CacheKeep = new List<string>());
+                    no.Remove("driver-files");
+                    if (!on) no.Add("driver-files");
+                    if (memory != null) memory.Save();
+                }));
+            // Never remembered: this one takes away the way back.
+            if (drivers.Old.Count > 0)
+                p.Children.Add(DriverRow("old-drivers", Txt.T("Older drivers: ", "Driver precedenti: ") + string.Join(", ", drivers.Old.Select(d => d.Name)), Txt.T("Not in use. Without them you cannot go back if the current driver causes problems.", "Non in uso. Senza, non puoi tornare indietro se il driver attuale dà problemi."), drivers.Old.Sum(d => d.Bytes), old, on => oldDrivers = on));
+            Button b = new Button { Content = Txt.T("Delete leftovers", "Elimina i resti"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0), Tag = "drivers", IsEnabled = (files || old) && scan.ScanOnly == null };
+            b.Click += async (s, e) =>
+            {
+                if (!old || Question(Txt.T("Delete the older graphics drivers?\n\n", "Eliminare i driver video precedenti?\n\n") + string.Join("\n", drivers.Old.Select(d => d.Name)) + Txt.T("\n\nThe driver in use stays. But \"Roll Back Driver\" in Windows will no longer work, so do this only if your games run well now.",
+                    "\n\nIl driver in uso resta. Però \"Ripristina driver\" di Windows non funzionerà più: fallo solo se ora i giochi vanno bene."), Txt.T("Delete", "Elimina"), Txt.T("Cancel", "Annulla"))) await SweepDrivers(files, old);
+            };
+            long bytes = (files ? drivers.Files : 0) + (old ? drivers.Old.Sum(d => d.Bytes) : 0);
+            p.Children.Add(Card(Words(files || old ? Size(bytes) + Txt.T(" can be freed", " da liberare") : Txt.T("Nothing ticked", "Niente di selezionato"), Txt.T("Needs administrator.", "Serve amministratore.")), b));
+        }
+
+        Border DriverRow(string id, string name, string note, long bytes, bool on, Action<bool> changed)
+        {
+            CheckBox tick = new CheckBox { Content = Words(name, note), IsChecked = on, Tag = "cache:" + id };
+            AutomationProperties.SetName(tick, name + ", " + Size(bytes) + ". " + note);
+            RoutedEventHandler h = (s, e) => { changed(tick.IsChecked == true); Redraw("cache", CachePage); };
+            tick.Checked += h;
+            tick.Unchecked += h;
+            return Card(tick, Pill(Size(bytes), bytes >= 500 << 20 ? White : Soft));
+        }
+
+        async Task SweepDrivers(bool files, bool old)
+        {
+            Func<Drivers.State, long> all = s => s.Files + s.Old.Sum(d => d.Bytes);
+            SetBusy(true);
+            Say(Txt.T("Waiting for your permission...", "In attesa del tuo permesso..."), Soft);
+            long before = all(drivers);
+            int flags = 0;
+            string error = null;
+            try { flags = await Task.Run(() => CleanDrivers(files, old)); drivers = await Task.Run(LookAtDrivers); oldDrivers = false; }
+            catch (Exception e) { error = e.Message; }
+            finally { SetBusy(false); }
+            Redraw("cache", CachePage);
+            string freed = Size(Math.Max(0, before - all(drivers)));
+            if (error == null && flags != Engine.Cancelled && (flags & Engine.BitTweakFailed) != 0) error = Drivers.Why(flags >> 8 & 0xFFFF);
+            if (error != null) Say(Txt.T("Not everything could be deleted: ", "Non è stato possibile eliminare tutto: ") + error + ". " + Txt.T("Deleted: ", "Eliminati: ") + freed + ".", Bad);
+            else if (flags == Engine.Cancelled) Say(Txt.T("You declined, so no driver files were deleted.", "Hai rifiutato, quindi nessun file dei driver è stato eliminato."), Warn);
+            else Say(Txt.T("Driver leftovers deleted: ", "Resti dei driver eliminati: ") + freed + ".", before > all(drivers) ? Good : Warn);
+        }
+
+        async Task Sweep(List<DiskCache.Item> chosen)
+        {
+            Say(null, null);
+            SetBusy(true);
+            Working(Txt.T("Cleaning the cache", "Pulizia della cache"), "");
+            string error = null;
+            bool game = false;
+            DiskCache.Report r = null;
+            Action<string, int, int> step = (text, done, total) => Window.Dispatcher.BeginInvoke(new Action(() => ShowStep(text, done, total)));
+            try
+            {
+                // A game that started meanwhile is using its shaders.
+                game = chosen.Any(i => i.Shaders) && (await Task.Run(LookAtRam)).Games.Count > 0;
+                if (!game) { swept = r = await Task.Run(() => CleanCache(chosen, step)); caches = await Task.Run(LookAtCache); }
+            }
+            catch (Exception e) { error = e.Message; }
+            finally { SetBusy(false); }
+            pages["cache"] = CachePage();
+            Show("cache");
+            Window.UpdateLayout();
+            menu["cache"].Focus();
+            if (error != null) Say(Txt.T("Something went wrong: ", "Qualcosa è andato storto: ") + error, Bad);
+            else if (game) Say(Txt.T("A game is running, so nothing was deleted.", "Un gioco è in esecuzione: non è stato eliminato nulla."), Warn);
+            else Say(Txt.T("Cache deleted: ", "Cache eliminata: ") + Size(r.Freed) + ".", r.Freed > 0 ? Good : Warn);
+        }
+
+        /// Only until the PC restarts: afterwards nobody expects those apps back.
+        bool CanReopen() { return choices.Closed != null && choices.Closed.Count > 0 && new DateTime(choices.ClosedAt, DateTimeKind.Utc) > Ram.Started(); }
+
+        Button ReopenButton()
+        {
+            Button b = new Button { Content = Txt.T("Reopen them", "Riaprile"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0), Tag = "reopen" };
+            b.Click += async (s, e) =>
+            {
+                List<Ram.Closed> apps = choices.Closed;
+                SetBusy(true);
+                List<string> failed;
+                try { failed = await Task.Run(() => ReopenApps(apps)); } finally { SetBusy(false); }
+                choices.Closed = null;
+                cleaned = null;
+                if (memory != null) memory.Save();
+                Say(failed.Count == 0 ? Txt.T("Opening them again.", "Le sto riaprendo.") : Txt.T("Could not open: ", "Apertura non riuscita: ") + string.Join(", ", failed) + ".", failed.Count == 0 ? Good : Bad);
+                await ReadRam();
+            };
+            return b;
+        }
+
+        /// What this cleaning closed, and what an earlier one closed and is still closed.
+        List<Ram.Closed> ToReopen(List<Ram.Closed> now)
+        {
+            List<Ram.Closed> before = CanReopen() ? choices.Closed : new List<Ram.Closed>();
+            Func<Ram.Closed, string, bool> same = (c, exe) => exe.Equals(c.Exe, StringComparison.OrdinalIgnoreCase);
+            return now.Concat(before.Where(c => !now.Any(n => same(c, n.Exe)) && !ram.Apps.Any(a => a.Window && same(c, a.Exe)))).ToList();
+        }
+
+        async Task CleanRam(List<Ram.App> shown)
+        {
+            Say(null, null);
+            SetBusy(true);
+            Working(Txt.T("Cleaning RAM", "Pulizia della RAM"), Txt.T("Asking the apps to close...", "Chiedo alle app di chiudersi..."));
+            string error = null;
+            Action<string, int, int> step = (text, done, total) => Window.Dispatcher.BeginInvoke(new Action(() => ShowStep(Txt.T("closing ", "chiudo ") + text, done, total)));
+            try
+            {
+                // A game may have started since the page was drawn, so look again; but never close more than was shown.
+                HashSet<string> ids = new HashSet<string>(shown.Select(a => a.Id));
+                ram = await Task.Run(LookAtRam);
+                List<Ram.App> now = ram.Apps.Where(a => ids.Contains(a.Id) && RamTicked(a)).ToList();
+                cleaned = await Task.Run(() => CloseApps(now, step));
+                ram = await Task.Run(LookAtRam);
+                if (cleaned.Closed.Count > 0) { choices.Closed = ToReopen(cleaned.Closed); choices.ClosedAt = DateTime.UtcNow.Ticks; if (memory != null) memory.Save(); }
+                pages["ram"] = RamPage();
+            }
+            catch (Exception e) { error = e.Message; }
+            finally { SetBusy(false); }
+            Show("ram");
+            Window.UpdateLayout();
+            menu["ram"].Focus();
+            if (error != null) Say(Txt.T("Something went wrong: ", "Qualcosa è andato storto: ") + error, Bad);
+            else Say(cleaned.Closed.Count == 0 ? Txt.T("Nothing was closed.", "Nessuna app chiusa.") : Txt.T("Apps closed: ", "App chiuse: ") + cleaned.Closed.Count + Txt.T(". Free memory: ", ". Memoria libera: ") + Gb(cleaned.After) + ".", cleaned.Closed.Count == 0 ? Warn : Good);
+        }
+
         UIElement HistoryPage()
         {
             List<History.Entry> all = new List<History.Entry>();
@@ -991,7 +1497,7 @@ namespace PCOptimizer
             AutomationProperties.SetName(copy, Txt.T("Copy report", "Copia rapporto"));
             copy.Click += (s, e) =>
             {
-                try { Copy(Report.Of(scan, all)); Say(Txt.T("Report copied. Paste it into a chat to get help. It leaves out your name, games and startup apps.", "Rapporto copiato. Incollalo in una chat per farti aiutare. Non contiene il tuo nome, i giochi e le app all'avvio."), Good); }
+                try { Copy(Report.Of(scan, all)); Say(Txt.T("Report copied. Paste it into a chat to get help. It leaves out your name, games and startup apps.", "Rapporto copiato. Incollalo in una chat per farti aiutare. Non contiene il tuo nome, i giochi e le app di avvio."), Good); }
                 catch (Exception x) { Say(Txt.T("Could not copy: ", "Copia non riuscita: ") + x.Message, Bad); }
             };
             p.Children.Add(Header(Txt.T("History", "Cronologia"), Txt.T("The last 30 times this app applied or undid something.", "Le ultime 30 volte in cui l'app ha applicato o ripristinato qualcosa."), copy));
@@ -1133,7 +1639,7 @@ namespace PCOptimizer
             load.Click += (s, e) => LoadProfile();
             StackPanel a = new StackPanel(), b = new StackPanel();
             a.Children.Add(Text(Txt.T("Save your setup", "Salva la tua configurazione"), White, 14.5, true));
-            a.Children.Add(Text(Txt.T("Saves the settings that are active or ticked on this PC. Games and startup apps are left out.", "Salva le impostazioni attive o selezionate su questo PC. Giochi e app all'avvio sono esclusi."), Soft, 13));
+            a.Children.Add(Text(Txt.T("Saves the settings that are active or ticked on this PC. Games and startup apps are left out.", "Salva le impostazioni attive o selezionate su questo PC. Giochi e app di avvio sono esclusi."), Soft, 13));
             b.Children.Add(Text(Txt.T("Load a friend's setup", "Carica la configurazione di un amico"), White, 14.5, true));
             b.Children.Add(Text(Txt.T("Replaces your current ticks. Nothing changes until you press Apply.", "Sostituisce le selezioni attuali. Non cambia nulla finché non premi Applica."), Soft, 13));
             p.Children.Add(Card(a, save));
@@ -1216,11 +1722,11 @@ namespace PCOptimizer
             words.Children.Add(Text(g.Title.ToString(), White, 14.5, true));
             words.Children.Add(Text(g.Text.ToString(), Soft, 13));
             StackPanel side = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0) };
-            if (!string.IsNullOrEmpty(g.Status)) side.Children.Add(Pill(g.Status, g.Attention ? Warn : Soft));
+            if (!string.IsNullOrEmpty(g.Status)) side.Children.Add(Pill(g.Status, g.Attention ? Warn : g is Check ? Good : Soft));
             if (g.Link != null)
             {
                 Button b = new Button { Content = g.LinkText.ToString(), Padding = new Thickness(12, 4, 12, 4), Margin = new Thickness(0, 8, 0, 0), HorizontalAlignment = HorizontalAlignment.Right };
-                b.Click += (o, e) => { try { Process.Start(new ProcessStartInfo(g.Link) { UseShellExecute = true }); } catch (Exception x) { Say(Txt.T("Could not open it: ", "Apertura non riuscita: ") + x.Message, Bad); } };
+                b.Click += (o, e) => Browse(g.Link);
                 side.Children.Add(b);
             }
             return CardWithMore(words, side, g.Id, g.Title, 0);
@@ -1270,7 +1776,7 @@ namespace PCOptimizer
                 buttons.Children.Add(b);
             }
             d.Loaded += (s, e) => buttons.Children[focus].Focus();
-            d.Content = new StackPanel { Margin = new Thickness(24), Children = { text, buttons } };
+            d.Content = new Border { Padding = new Thickness(24), Child = new StackPanel { Children = { text, buttons } } };
             DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             timer.Tick += (s, e) => { left--; if (left <= 0) d.Close(); else text.Text = message(left); };
             if (seconds > 0) timer.Start();

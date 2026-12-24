@@ -40,6 +40,7 @@ namespace PCOptimizer
             /// Runs a program and waits for it: path, arguments, as administrator.
             public Action<string, string, bool> Run;
             public int WaitMs = 90000;
+            public Func<bool> Administrator = () => false;
         }
 
         const string Family = "Microsoft.OneDriveSync_8wekyb3d8bbwe", Sidebar = "{018D5C66-4533-4307-9B53-224DE2ED1FE6}", Settings = @"Software\Microsoft\OneDrive";
@@ -70,7 +71,8 @@ namespace PCOptimizer
                 KnownFolders = new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.MyDocuments, Environment.SpecialFolder.MyPictures, Environment.SpecialFolder.MyVideos, Environment.SpecialFolder.MyMusic }.Select(at).ToList(),
                 HasPackage = () => Native.HasPackage(Family),
                 RemovePackage = () => RunProgram(Path.Combine(windows, @"System32\WindowsPowerShell\v1.0\powershell.exe"), "-NoProfile -NonInteractive -Command \"Get-AppxPackage -Name Microsoft.OneDriveSync | Remove-AppxPackage\"", false),
-                Run = RunProgram
+                Run = RunProgram,
+                Administrator = Engine.StartedAsAdministrator
             };
         }
 
@@ -135,9 +137,11 @@ namespace PCOptimizer
         public override string Blocked()
         {
             if (!Installed()) return null;
+            // Its uninstaller is in a folder that any program can change, so it must never run as administrator.
+            if (pc.Administrator()) return Txt.T("The app was started as administrator. Close it and open it normally to remove OneDrive.", "L'app è stata avviata come amministratore. Chiudila e aprila normalmente per rimuovere OneDrive.");
             List<string> roots = UserFolders();
             return pc.KnownFolders.Any(k => !string.IsNullOrEmpty(k) && roots.Any(r => Within(r, k)))
-                ? Txt.T("OneDrive holds your Desktop, Documents or Pictures. First open OneDrive's settings, choose \"Manage backup\" and stop it for every folder.", "OneDrive contiene Desktop, Documenti o Immagini. Prima apri le impostazioni di OneDrive, scegli \"Gestisci backup\" e interrompilo per ogni cartella.") : null;
+                ? Txt.T("OneDrive holds your Desktop, Documents, Pictures, Videos or Music. First open OneDrive's settings, choose \"Manage backup\" and stop it for every folder.", "OneDrive contiene Desktop, Documenti, Immagini, Video o Musica. Prima apri le impostazioni di OneDrive, scegli \"Gestisci backup\" e interrompilo per ogni cartella.") : null;
         }
 
         public override bool IsOn() { return !Installed() && Leftovers().Count == 0; }
@@ -181,7 +185,7 @@ namespace PCOptimizer
             List<string> s = new List<string>();
             s.Add(Installed() ? Txt.T("Remove OneDrive from this PC?", "Rimuovere OneDrive da questo PC?") : Txt.T("Clear what OneDrive left behind on this PC?", "Eliminare ciò che OneDrive ha lasciato su questo PC?"));
             if (SharedFolder() != null) s.Add(Txt.T("It was installed for everybody, so every account on this PC loses it. Windows asks for administrator permission.", "È stato installato per tutti, quindi lo perdono tutti gli account di questo PC. Windows chiede il permesso di amministratore."));
-            if (pc.Extra.Any(Vault)) s.Add(Txt.T("OneDrive's Personal Vault is on this PC. Its file is not deleted, but without OneDrive it does not open: first check at onedrive.com that everything in it is there.", "Su questo PC c'è la Cassaforte personale di OneDrive. Il suo file non viene eliminato, ma senza OneDrive non si apre: prima controlla su onedrive.com che ci sia tutto."));
+            if (pc.Extra.Any(Vault)) s.Add(Txt.T("OneDrive's Personal Vault is on this PC. Its file is not deleted, but without OneDrive it does not open: first check at onedrive.com that everything in it is there.", "Su questo PC c'è il Vault personale di OneDrive. Il suo file non viene eliminato, ma senza OneDrive non si apre: prima controlla su onedrive.com che ci sia tutto."));
             if (files > 0) s.Add(Txt.T("Your files are not deleted. This folder stays: ", "I tuoi file non vengono eliminati. Questa cartella resta: ") + string.Join(", ", folders));
             if (online > 0) s.Add((files >= most ? Txt.T("At least ", "Almeno ") : "") + online + Txt.T(" of the files in it are only online. Without OneDrive they do not open from this PC: check at onedrive.com that they are there, and download what you need.", " dei file che contiene sono solo online. Senza OneDrive non si aprono da questo PC: controlla su onedrive.com che ci siano e scarica quelli che ti servono."));
             s.Add(!Installed() ? Txt.T("This cannot be undone.", "Non si può annullare.")

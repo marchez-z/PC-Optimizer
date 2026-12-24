@@ -28,8 +28,8 @@ if ($Test) { $jobs += @{ Exe = "$net\csc.exe"; Args = @('/target:exe','/main:Tes
 if (-not (Invoke-Together $jobs)) { exit 1 }
 if ($Test) {
     # Stand-ins for what a harmful download could leave next to the app: none may be loaded.
-    foreach ($dll in 'nvapi64','powrprof','dwmapi','cryptsp','cryptbase','profapi','winmm','d3d9') { [IO.File]::WriteAllText("$TestDir\$dll.dll", 'not a library') }
-    $parts = 'engine','scan','window','shots-en','shots-it' | ForEach-Object { @{ Exe = "$TestDir\Tests.exe"; Args = @("`"$TestDir`"", $_) } }
+    foreach ($dll in 'mscoree','version','uxtheme','kernel.appcore','vcruntime140_clr0400','nvapi64','powrprof','dwmapi','cryptsp','cryptbase','profapi','winmm','d3d9') { [IO.File]::WriteAllText("$TestDir\$dll.dll", 'not a library') }
+    $parts = 'engine','scan','ram','cache','window','shots-en','shots-it' | ForEach-Object { @{ Exe = "$TestDir\Tests.exe"; Args = @("`"$TestDir`"", $_) } }
     if (-not (Invoke-Together $parts)) { exit 1 }
 }
 if ($SignWith) {

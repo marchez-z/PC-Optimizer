@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -182,6 +183,33 @@ static class Tests
     }
 
     /// A stand-in for monitors, which come and go.
+    /// What another program on the PC could prepare for the moment this app works as administrator.
+    static void MisuseTests()
+    {
+        string work = Path.Combine(dir, "links"), away = Path.Combine(dir, "linksaway"), here = Path.Combine(work, "own");
+        Directory.CreateDirectory(here); Directory.CreateDirectory(away);
+        File.WriteAllText(Path.Combine(here, "x.txt"), "x"); File.WriteAllText(Path.Combine(away, "x.txt"), "x");
+        using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c mklink /J \"" + Path.Combine(work, "link") + "\" \"" + away + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })) p.WaitForExit();
+        // In a process of its own, because it cannot be switched off again.
+        using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "helper links") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = work }))
+        {
+            p.WaitForExit();
+            Check(p.ExitCode == 7, "administrator work follows no folder link that another program made: " + p.ExitCode);
+        }
+        Directory.Delete(Path.Combine(work, "link"));
+
+        List<Tweak> all = Catalogue.Build(), admin = Catalogue.Build(true);
+        Check(all.Where(t => t.Admin).All(t => admin.Any(a => a.Id == t.Id)) && !admin.Any(t => t.Id.StartsWith("startup|CurrentUser|") || t.Id.StartsWith("startup|store|")), "the elevated copy knows every administrator setting and leaves the user's startup programs alone");
+
+        System.Diagnostics.ProcessStartInfo normal = Program.Link("https://example.com/a", false), asAdmin = Program.Link("https://example.com/a", true);
+        Check(normal.FileName == "https://example.com/a" && asAdmin.FileName.EndsWith(@"\explorer.exe") && Path.IsPathRooted(asAdmin.FileName) && !asAdmin.UseShellExecute && asAdmin.Arguments == "\"https://example.com/a\"", "a link never opens the browser as administrator");
+        Ram.App steam = new Ram.App { Exe = "x", Known = Ram.Apps.Single(k => k.Name == "Steam") };
+        Check(Ram.QuitCommand(steam, false) == "-shutdown" && Ram.QuitCommand(steam, true) == null && Ram.QuitCommand(new Ram.App(), false) == null, "Steam is not started as administrator to close it");
+
+        string shown = Report.Redact(@"Access to C:\Users\ZQXWVU~1\AppData\Local\Temp\a.tmp and d:\users\Zoe Q\b is denied, S-1-5-21-111-222-333-1001, C:\Users\Public\c, C:\Windows\d");
+        Check(shown == @"Access to C:\Users\***\AppData\Local\Temp\a.tmp and d:\users\***\b is denied, ***, C:\Users\Public\c, C:\Windows\d", "report: no short names, other accounts or account numbers: " + shown);
+    }
+
     class Plugs : Tweak
     {
         public Dictionary<string, string> Now = new Dictionary<string, string>();
@@ -272,6 +300,46 @@ static class Tests
         }
         finally { now = balanced; if (PowerSettingTweak.Plans().Contains(t.Plan)) t.Restore(new Dictionary<string, string> { { "plan", balanced.ToString() } }); }
         Check(Native.GetPowerPlan() == real && PowerSettingTweak.Plans().SequenceEqual(plans), "power plan: the tests changed nothing");
+    }
+
+    /// The mode is only pretended, so the real one never changes.
+    static void PowerModeTests()
+    {
+        Guid now = PowerModeTweak.Saving;
+        bool balanced = true;
+        string cpu = Hardware.Cpu;
+        PowerModeTweak t = new PowerModeTweak { Id = "mode", Title = new Txt("m", "m"), Read = () => now, Write = g => now = g, Balanced = () => balanced };
+        List<Tweak> one = new List<Tweak> { t };
+        Engine e = new Engine(NewJournal()) { Elevate = j => { throw new Exception("must not elevate"); } };
+        try
+        {
+            Hardware.Cpu = "AMD Ryzen 7 7840HS";
+            RunReport r = e.Apply(one, false);
+            Check(r.Count(Outcome.Done) == 1 && now == PowerModeTweak.Best && r.Results[0].Proof == "Power mode: Best power efficiency → Best performance", "power mode: switched, and the proof names both modes");
+            e.Apply(one, false);
+            Check(e.Undo(one).Count(Outcome.Done) == 1 && now == PowerModeTweak.Saving && !e.Journal.Has("mode"), "power mode: undo after applying twice brings the first one back");
+
+            now = PowerModeTweak.Middle;
+            t.Write = g => { throw new System.ComponentModel.Win32Exception(5); };
+            Check(e.Apply(one, false).Count(Outcome.Failed) == 1 && !e.Journal.Has("mode"), "power mode: a refusal by Windows is reported and leaves no undo data");
+            t.Write = g => now = g;
+            e.Apply(one, false);
+            e.Journal.Write("mode", new Dictionary<string, string> { { "mode", Guid.NewGuid().ToString() } });
+            Check(e.Undo(one).Count(Outcome.Failed) == 1 && now == PowerModeTweak.Best, "power mode: an edited undo file cannot set anything else");
+            now = Guid.NewGuid();
+            Guid odd = now;
+            Check(e.Apply(one, false).Count(Outcome.Failed) == 1 && now == odd, "power mode: a mode undo could not put back is left alone");
+
+            now = PowerModeTweak.Best; balanced = false;
+            Check(!t.IsOn() && t.Blocked() != null, "power mode: not called active with a plan that ignores it");
+            now = PowerModeTweak.Middle; balanced = true;
+            Hardware.Cpu = "AMD Ryzen 9 7945HX3D";
+            Check(t.Blocked() != null && e.Apply(one, false).Count(Outcome.Failed) == 1 && now == PowerModeTweak.Middle, "power mode: left alone on Ryzen X3D");
+        }
+        finally { Hardware.Cpu = cpu; }
+        Check(PowerTweak.IsBalanced(PowerTweak.Balanced) && !PowerTweak.IsBalanced(PowerTweak.High), "power mode: tells a balanced plan from High performance");
+        Tweak real = Catalogue.Build().Single(x => x.Id == "power-mode");
+        Check(real.Level == Level.Extra && real.Capture().Count == 1, "power mode: outside the levels, and readable on this PC");
     }
 
     static void FailureTests()
@@ -439,7 +507,12 @@ static class Tests
         foreach (Tweak t in all) { bool same = t.Capture().OrderBy(p => p.Key).SequenceEqual(t.Capture().OrderBy(p => p.Key)); if (!same) Check(false, "unstable reading: " + t.Id); }
         Check(all.All(t => t.Section == Section.Startup || t.Section == Section.Games || t.Why.ToString() != ""), "every tweak is explained");
         Check(Profile.Titus.All(i => all.Any(t => t.Id == i)), "Chris Titus' preset names only settings that exist");
-        List<string> ids = all.Select(t => t.Id).Concat(s.Guides.Select(g => g.Id)).ToList();
+        Check(s.Checks.Any(c => c.Id == "check-secure-boot") && s.Checks.Any(c => c.Id == "check-crashes") && s.Checks.Any(c => c.Id == "check-drives") && s.Checks.All(c => report.Contains(c.Id + ": " + c.Fact)), "PC check: reads this PC and is in the report");
+        foreach (Check c in s.Checks) Console.WriteLine("  [" + (c.Fine ? "ok" : "!!") + "] " + c.Id + ": " + c.Fact);
+        w.Restart(); SetupCheck.Read();
+        Console.WriteLine("  PC check alone: " + w.ElapsedMilliseconds + " ms");
+        string[] checks = { "check-secure-boot", "check-monitor", "check-memory", "check-crashes", "check-drives", "check-restart" };
+        List<string> ids = all.Select(t => t.Id).Concat(s.Guides.Select(g => g.Id)).Concat(checks).ToList();
         Check(ids.All(i => Details.Of(i) != null), "every tweak and guide has details: " + string.Join(", ", ids.Where(i => Details.Of(i) == null)));
         foreach (Details d in ids.Select(Details.Of).Where(d => d != null).Distinct())
         {
@@ -471,7 +544,7 @@ static class Tests
         FrameworkElement root = (FrameworkElement)w.Content;
         RenderTargetBitmap b = new RenderTargetBitmap((int)root.ActualWidth, (int)root.ActualHeight, 96, 96, PixelFormats.Pbgra32);
         DrawingVisual v = new DrawingVisual();
-        using (DrawingContext c = v.RenderOpen()) { Rect r = new Rect(0, 0, root.ActualWidth, root.ActualHeight); c.DrawRectangle(w.Background, null, r); c.DrawRectangle(new VisualBrush(root), null, r); }
+        using (DrawingContext c = v.RenderOpen()) { Rect r = new Rect(0, 0, root.ActualWidth, root.ActualHeight); c.DrawRectangle(w.Background, null, r); c.DrawRectangle(new VisualBrush(root) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = r }, null, r); }
         b.Render(v);
         PngBitmapEncoder p = new PngBitmapEncoder(); p.Frames.Add(BitmapFrame.Create(b));
         using (FileStream f = File.Create(file)) p.Save(f);
@@ -537,7 +610,7 @@ static class Tests
         Func<string> chosen = () => string.Join(",", m.Ticked().Select(x => x.Id));
         Func<int> level = () => cards().FindIndex(c => c.IsChecked == true);
         Check((string)apply.Content == "Apply (2)" && undo.Visibility != Visibility.Visible && level() == 0, "window: starts on Basic, with its settings ticked");
-        Check(nav.Children.OfType<RadioButton>().Count() == 7, "window: Home, one page per section with content, and the tools");
+        Check(nav.Children.OfType<RadioButton>().Count() == 9, "window: Home, one page per section with content, and the tools");
         Click(cards()[1]);
         Check(chosen() == "one,two,mid" && level() == 1, "window: Advanced adds its settings to Basic");
         Click(cards()[2]);
@@ -683,9 +756,134 @@ static class Tests
         Check(asked.Contains("These are all of them") && msg.Text == "Restore points deleted: 2.", "window: warns when none would be left");
         answer = false;
 
+        // RAM cleaner, with made-up apps.
+        Ram.State mem = new Ram.State { Total = 16L << 30, Free = 2L << 30, Games = { "Dota 2" }, Apps =
+        {
+            new Ram.App { Id = "Brave", Name = "Brave", Exe = "b", Known = Ram.Apps.Single(k => k.Name == "Brave"), All = { P(1, 0, "b", 1400) } }, new Ram.App { Id = "Discord", Name = "Discord", Exe = "d", Known = Ram.Apps.Single(k => k.Name == "Discord"), All = { P(2, 0, "d", 1000) } },
+            new Ram.App { Id = "Steam", Name = "Steam", Exe = "s", Known = Ram.Apps.Single(k => k.Name == "Steam"), Locked = "Stays open", All = { P(3, 0, "s", 900) } }, new Ram.App { Id = "notes.exe", Name = "Notes", Exe = "n", All = { P(4, 0, "n", 80) } }
+        } };
+        List<string> closedNow = null, reopenedNow = null;
+        m.LookAtRam = () => mem;
+        m.CloseApps = (apps, step) => { closedNow = apps.Select(a => a.Name).ToList(); step("x", 0, 1); return new Ram.Report { Before = 2L << 30, After = 4L << 30, Closed = apps.Take(1).Select(a => new Ram.Closed { Name = a.Name, Exe = a.Exe }).ToList(), Asking = apps.Skip(1).Select(a => a.Name).ToList() }; };
+        m.ReopenApps = apps => { reopenedNow = apps.Select(a => a.Name).ToList(); return new List<string>(); };
+        Open(m, "ram");
+        await Until(() => Words(page).Contains("2.0 GB free of 16 GB"));
+        Check(Words(page).Any(w => w.StartsWith("Nearly full")) && Words(page).Contains("Closes 1 app, about 1.4 GB: Brave.") && Words(page).Any(w => w.EndsWith("Running now: Dota 2.")) && rows().Select(c => c.IsChecked == true).SequenceEqual(new[] { true, false, false, false }) && !rows()[2].IsEnabled, "window: RAM cleaner shows what one press will close");
+        Shot(m.Window, Path.Combine(shots, "ram.png"), 760);
+        rows()[1].IsChecked = true; m.Window.UpdateLayout();
+        Check(Words(page).Contains("Closes 2 apps, about 2.3 GB: Brave, Discord.") && new Settings(remembered).Now.RamClose.SequenceEqual(new[] { "Discord" }), "window: a tick is remembered at once");
+        Check(closedNow == null, "window: ticking closes nothing");
+        Click(tagged("clean"));
+        await Until(() => closedNow != null && page.IsEnabled && msg.Text.StartsWith("Apps closed"));
+        Check(closedNow.SequenceEqual(new[] { "Brave", "Discord" }) && Words(page).Contains("2.0 GB  \u2192  4.0 GB free") && Words(page).Any(w => w == "Still open, perhaps with a question for you: Discord.") && asked != null && msg.Text == "Apps closed: 1. Free memory: 4.0 GB.", "window: one press closes them without a question and shows the result");
+        Shot(m.Window, Path.Combine(shots, "ram-done.png"), 860);
+        Check(new Settings(remembered).Now.Closed.Single().Name == "Brave", "window: remembers what to reopen, even after closing the app");
+        Click(tagged("reopen"));
+        await Until(() => reopenedNow != null && page.IsEnabled && msg.Text.StartsWith("Opening"));
+        await Task.Delay(100); m.Window.UpdateLayout();
+        Check(reopenedNow.SequenceEqual(new[] { "Brave" }) && !All<Button>(page).Any(b => (string)b.Tag == "reopen") && new Settings(remembered).Now.Closed == null, "window: Reopen opens them once");
+        // A game that started after the page was drawn locks its launcher at the last moment.
+        closedNow = null; mem.Apps[2].Locked = null; Open(m, "ram");
+        await Until(() => Words(page).Any(w => w.StartsWith("Closes 3 apps")));
+        Button pressed = tagged("clean"); mem.Apps[2].Locked = "Stays open"; mem.Apps.Add(new Ram.App { Id = "Chrome", Name = "Chrome", Exe = "c", Known = Ram.Apps[0], All = { P(5, 0, "c", 10) } });
+        Click(pressed);
+        await Until(() => closedNow != null && page.IsEnabled);
+        Check(closedNow.SequenceEqual(new[] { "Brave", "Discord" }), "window: never closes more than was shown, and looks again right before");
+        await Until(() => msg.Text.StartsWith("Apps closed"));
+
+        // Two cleanings in a row: what the first one closed can still be reopened, unless it is open again.
+        Ram.App brave = mem.Apps[0];
+        mem.Apps.RemoveAt(0); Open(m, "ram");
+        await Until(() => Words(page).Any(w => w.EndsWith(": Discord, Chrome.")));
+        closedNow = null; Click(tagged("clean"));
+        await Until(() => closedNow != null && page.IsEnabled && msg.Text.StartsWith("Apps closed"));
+        Check(new Settings(remembered).Now.Closed.Select(c => c.Name).SequenceEqual(new[] { "Discord", "Brave" }) && Words(page).Contains("Closed earlier: Brave."), "window: a second cleaning does not forget what the first one closed");
+        brave.Window = true; brave.Windows = 2; mem.Apps.Insert(0, brave); Open(m, "ram");
+        await Until(() => Words(page).Any(w => w.Contains("It has 2 windows: only one comes back")));
+        rows()[0].IsChecked = false; m.Window.UpdateLayout();
+        closedNow = null; Click(tagged("clean"));
+        await Until(() => closedNow != null && page.IsEnabled && !Words(page).Any(w => w.StartsWith("Closed earlier")));
+        Check(!new Settings(remembered).Now.Closed.Any(c => c.Name == "Brave"), "window: an app that is open again is not opened by Reopen");
+
+        // The memory cache, with a made-up answer from the administrator's side.
+        int emptied = 0, answerFlags = Engine.Cancelled;
+        mem.Cache = 9L << 30; m.EmptyMemory = () => { emptied++; if (answerFlags == Engine.BitFinished) mem.Cache = 1L << 30; return answerFlags; };
+        Open(m, "ram");
+        await Until(() => Words(page).Contains("Windows' memory cache: 9.0 GB"));
+        Click(tagged("memory-cache"));
+        await Until(() => msg.Text.StartsWith("You declined, so the memory cache"));
+        answerFlags = Engine.BitFinished | Engine.BitTweakFailed | 1300 << 8; Click(tagged("memory-cache"));
+        await Until(() => msg.Text == "Could not empty the memory cache: Windows error 1300.");
+        answerFlags = Engine.BitFinished; Click(tagged("memory-cache"));
+        await Until(() => msg.Text.StartsWith("Memory cache: 9.0 GB  \u2192  1.0 GB."));
+        Check(emptied == 3 && msg.Text.StartsWith("Memory cache: 9.0 GB") && Words(page).Contains("Windows' memory cache: 1.0 GB"), "window: emptying the memory cache says what happened, also when declined or refused");
+
+        // Cache cleaner, with made-up sizes.
+        List<DiskCache.Item> disk = DiskCache.Items(new DiskCache.Home { Local = dir, Roaming = dir, Low = dir }).Where(i => new[] { "Brave", "Steam", "Discord", "temp", "shaders" }.Contains(i.Id)).ToList();
+        for (int i = 0; i < disk.Count; i++) disk[i].Bytes = (900L - i * 100) << 20;
+        disk[1].Open = true;
+        List<string> sweptNow = null;
+        m.LookAtCache = () => disk; m.CleanCache = (items, step) => { sweptNow = items.Select(i => i.Id).ToList(); step("x", 0, 1); return new DiskCache.Report { Freed = 700L << 20, Kept = 5 << 20 }; };
+        m.LookAtDrivers = () => new Drivers.State();
+        Open(m, "cache");
+        await Until(() => Words(page).Any(w => w.EndsWith(" can be freed")));
+        Check(Words(page).Contains("1.5 GB can be freed") && Words(page).Any(w => w.StartsWith("Open now. Close it first")) && rows().Count(c => c.IsChecked == true) == 2, "window: cache cleaner shows what one press will delete");
+        Check(!tagged("shaders").IsEnabled && Words(page).Any(w => w.StartsWith("Close the game first: Dota 2")), "window: shaders cannot be reset while a game runs");
+        Shot(m.Window, Path.Combine(shots, "cache.png"), 900);
+        rows().Single(c => (string)c.Tag == "cache:temp").IsChecked = false;
+        Check(new Settings(remembered).Now.CacheKeep.SequenceEqual(new[] { "temp" }) && sweptNow == null, "window: the cache choice is remembered, and ticking deletes nothing");
+        asked = null; Click(tagged("sweep"));
+        await Until(() => sweptNow != null && page.IsEnabled && msg.Text.StartsWith("Cache deleted"));
+        Check(sweptNow.SequenceEqual(new[] { "Brave" }) && asked == null && msg.Text == "Cache deleted: 700 MB." && Words(page).Contains("700 MB deleted") && Words(page).Contains("In use, so left alone: 5 MB."), "window: one press cleans the cache and shows the result");
+        await Task.Delay(100);
+        mem.Games.Clear(); sweptNow = null; Open(m, "cache");
+        await Until(() => tagged("shaders").IsEnabled);
+        answer = false; Click(tagged("shaders"));
+        Check(asked.StartsWith("Reset the shader cache?") && sweptNow == null, "window: resetting shaders asks first");
+        answer = true; mem.Games.Add("Late game"); Click(tagged("shaders"));
+        await Until(() => msg.Text.StartsWith("A game is running"));
+        Check(sweptNow == null, "window: a game that started meanwhile keeps its shaders");
+        mem.Games.Clear(); Open(m, "cache"); await Until(() => tagged("shaders").IsEnabled); Click(tagged("shaders"));
+        await Until(() => sweptNow != null && page.IsEnabled && msg.Text.StartsWith("Cache deleted"));
+        Check(sweptNow.SequenceEqual(new[] { "shaders" }), "window: and resets only shaders after a yes");
+        Check(!All<Button>(page).Any(x => (string)x.Tag == "drivers"), "window: no driver part when there is nothing left over");
+
+        // Driver leftovers, also made up.
+        Drivers.State left = new Drivers.State { Files = 4L << 30, Old = { new Drivers.Package { Provider = "NVIDIA", Version = new Version(32, 0, 16, 1062), Bytes = 2L << 30 } } };
+        string did = ""; int say = Engine.Cancelled;
+        m.LookAtDrivers = () => left; m.CleanDrivers = (f, o) => { did += (f ? "files " : "") + (o ? "old " : "") + ";"; if (say == Engine.BitFinished) left = new Drivers.State(); return say; };
+        Open(m, "cache");
+        await Until(() => rows().Any(x => (string)x.Tag == "cache:old-drivers"));
+        Func<string, CheckBox> row = id => rows().Single(x => (string)x.Tag == "cache:" + id);
+        Check(row("driver-files").IsChecked == true && row("old-drivers").IsChecked == false && Words(page).Contains("4.0 GB can be freed") && Words(page).Contains("Older drivers: NVIDIA 610.62"), "window: used installers are ticked, older drivers are not");
+        asked = null; Click(tagged("drivers"));
+        await Until(() => msg.Text.StartsWith("You declined, so no driver files"));
+        Check(did == "files ;" && asked == null, "window: declining the permission deletes no driver files");
+        row("old-drivers").IsChecked = true;
+        m.Window.UpdateLayout();
+        Check(Words(page).Contains("6.0 GB can be freed"), "window: ticking older drivers adds them");
+        Shot(m.Window, Path.Combine(shots, "drivers.png"), 1200);
+        did = ""; answer = false; Click(tagged("drivers"));
+        Check(did == "" && asked.Contains("NVIDIA 610.62") && asked.Contains("Roll Back Driver"), "window: deleting older drivers asks first and names them");
+        answer = true; say = Engine.BitFinished | Engine.BitTweakFailed | 5 << 8; Click(tagged("drivers"));
+        await Until(() => msg.Text == "Not everything could be deleted: Windows error 5. Deleted: 0 MB.");
+        Check(did == "files old ;" && row("old-drivers").IsChecked == false, "window: a refusal by Windows is reported, and the risky tick is gone");
+        say = Engine.BitFinished | Engine.BitTweakFailed | 573 << 8; Click(tagged("drivers"));
+        await Until(() => msg.Text.StartsWith("Not everything could be deleted: a device still uses an older driver"));
+        did = did.Replace("files ;", "");
+        say = Engine.BitFinished; Click(tagged("drivers"));
+        await Until(() => msg.Text == "Driver leftovers deleted: 6.0 GB.");
+        Check(did == "files old ;files ;" && !All<Button>(page).Any(x => (string)x.Tag == "drivers"), "window: says how much space came back");
+        left = new Drivers.State { Restart = true };
+        Open(m, "cache");
+        await Until(() => Words(page).Any(w => w.StartsWith("A graphics driver is waiting for a restart")));
+        Check(!All<Button>(page).Any(x => (string)x.Tag == "drivers"), "window: nothing to delete while a driver waits for a restart");
+        answer = false;
+
         string page2 = null; m.OpenPage = x => page2 = x;
         Click((Button)m.Window.FindName("Licence"));
         Check(page2 == MainWindow.LicencePage && ((string)((Button)m.Window.FindName("Licence")).Content).Contains("marchez-z"), "window: shows the copyright and opens the licence");
+        Open(m, "points");
         Click(tagged("rstrui.exe"));
         Check(tool == "rstrui.exe", "window: opens System Restore");
 
@@ -756,6 +954,109 @@ static class Tests
         again.Window.Close();
     }
 
+    /// Small and strongly scaled screens, the bar at the bottom, the menu and finding the tools, on made-up data.
+    static async Task LayoutTests(string shots)
+    {
+        Updates.Address = ""; // the button is hidden in the app that is shared
+        Engine e = new Engine(NewJournal());
+        List<Tweak> tweaks = Enum.GetValues(typeof(Section)).Cast<Section>().Select(s => (Tweak)Reg("in" + s, "L" + s, 1, true)).ToList();
+        for (int i = 0; i < tweaks.Count; i++) tweaks[i].Section = (Section)i;
+        MainWindow m = new MainWindow(e, () => { Scan s = Scan.Of(tweaks, e.Journal); s.Guides = Catalogue.Guides(); s.Specs.Add(new[] { "\uE770", "Windows", "Windows 11" }); return s; });
+        m.LookAtRam = () => new Ram.State { Total = 16L << 30, Free = 6L << 30, Cache = 3L << 30, Apps = Enumerable.Range(1, 12).Select(i => new Ram.App { Id = "app" + i, Name = "App " + i, Exe = "a", All = { P(i, 0, "a", 900 - i) } }).ToList() };
+        List<DiskCache.Item> disk = DiskCache.Items(new DiskCache.Home { Local = dir, Roaming = dir, Low = dir });
+        foreach (DiskCache.Item i in disk) i.Bytes = 700L << 20;
+        m.LookAtCache = () => disk;
+        m.LookAtDrivers = () => new Drivers.State { Files = 4L << 30, Old = { new Drivers.Package { Provider = "NVIDIA", Version = new Version(32, 0, 16, 1062), Bytes = 2L << 30 } } };
+        m.LoadPoints = () => { throw new InvalidOperationException("no list"); };
+        Window w = m.Window;
+        w.ShowActivated = false; w.ShowInTaskbar = false; w.WindowStartupLocation = WindowStartupLocation.Manual; w.Left = -5000; w.Top = 0;
+        w.Show();
+        await m.Refresh();
+        Func<string, FrameworkElement> part = n => (FrameworkElement)w.FindName(n);
+        ContentControl page = (ContentControl)part("Page");
+        ScrollViewer scroll = (ScrollViewer)part("Scroll"), menu = (ScrollViewer)part("NavScroll");
+        StackPanel nav = (StackPanel)part("Nav");
+        Button apply = (Button)part("Apply");
+        Func<FrameworkElement, FrameworkElement, Rect> where = (o, root) => o.TransformToAncestor(root).TransformBounds(new Rect(o.RenderSize));
+
+        Open(m, "Fps");
+        Check(apply.IsVisible, "layout: Apply shows where settings are ticked");
+        foreach (string key in new[] { "ram", "cache", "points", "profiles", "guides", "history" }) { Open(m, key); Check(!apply.IsVisible && part("Footer").ActualHeight == 0, "layout: no Apply button on " + key); }
+        Open(m, "points");
+        Click(All<Button>(page).Single(b => (string)b.Tag == "points"));
+        await Until(() => ((TextBlock)part("Message")).Text.Contains("no list") && page.IsEnabled);
+        w.UpdateLayout();
+        Check(part("Message").IsVisible && !apply.IsVisible, "layout: a message still appears there");
+        Open(m, "home");
+        Check(apply.IsVisible && !part("Message").IsVisible, "layout: Apply comes back on Home");
+
+        // Visible is not enough: a bar that comes back must have its size back too.
+        Func<bool> whole = () => { w.UpdateLayout(); FrameworkElement root = (FrameworkElement)w.Content; Rect r = where(apply, root); return apply.IsVisible && r.Height > 30 && r.Bottom <= root.ActualHeight && part("Choice").ActualHeight > 30; };
+        Check(whole(), "layout: with its full height");
+        foreach (string key in new[] { "profiles", "ram", "history", "guides" })
+        {
+            Open(m, key); Open(m, "home");
+            Check(whole(), "layout: from " + key + " to Home the bar is whole");
+        }
+        Open(m, "profiles");
+        Click(All<Button>(page).Single(b => (string)b.Tag == "titus"));
+        Check(whole() && part("Message").ActualHeight > 10, "layout: loading a profile shows the message and the whole bar");
+        Shot(w, Path.Combine(shots, "layout-profile.png"), 840);
+        Check(whole() && part("Message").ActualHeight > 10, "layout: and still does after a resize");
+        Open(m, "home");
+
+        TextBox search = (TextBox)part("Search");
+        foreach (string text in new[] { "ram", "pulizia cache", "driver", "undo" }) { search.Text = text; w.UpdateLayout(); Check(All<Button>(page).Any(b => b.IsVisible && ((string)b.Tag ?? "").StartsWith("open:")), "layout: searching " + text + " finds a tool"); }
+        search.Text = "memory"; w.UpdateLayout();
+        Shot(w, Path.Combine(shots, "search-tools.png"), 700);
+        Click(All<Button>(page).Single(b => (string)b.Tag == "open:ram"));
+        await Until(() => All<CheckBox>(page).Any());
+        Check(search.Text == "" && Words(page).Contains("RAM cleaner"), "layout: and opens it");
+
+        // Reading again, or a tick, redraws the page: the place in the list must stay.
+        w.Height = 600; w.UpdateLayout();
+        scroll.ScrollToVerticalOffset(300); w.UpdateLayout();
+        All<CheckBox>(page).ElementAt(6).IsChecked = true; w.UpdateLayout();
+        Check(scroll.VerticalOffset == 300 && Words(page).Any(x => x.StartsWith("Closes 1 app")), "layout: a tick keeps the place in the list");
+
+        // 1366x768 without the taskbar and title bar.
+        Shot(w, Path.Combine(shots, "layout-768.png"), 728);
+        Func<string, bool> inSight = key => { FrameworkElement b = nav.Children.OfType<RadioButton>().Single(x => (string)x.Tag == key); Rect r = where(b, menu); return r.Top >= 0 && r.Bottom <= menu.ActualHeight; };
+        menu.ScrollToTop(); w.UpdateLayout();
+        Check(nav.Children.OfType<RadioButton>().Count() == 15 && inSight("ram") && inSight("cache"), "layout: the cleaners are in sight on a 1366x768 screen");
+        double narrow = nav.ActualWidth;
+        w.Height = 1000; w.UpdateLayout();
+        Check(menu.ComputedVerticalScrollBarVisibility != Visibility.Visible && nav.ActualWidth == narrow, "layout: the menu keeps its width with and without a scroll bar");
+        Open(m, "Fps");
+        double full = page.ActualWidth;
+        w.Height = 500; Open(m, "guides");
+        Check(scroll.ComputedVerticalScrollBarVisibility == Visibility.Visible && page.ActualWidth == full, "layout: pages keep their width too");
+
+        // The same screen at 125% and 150%.
+        foreach (bool it in new[] { false, true })
+        {
+            Txt.Italian = it;
+            await m.Refresh();
+            foreach (int[] size in new[] { new[] { 1092, 582 }, new[] { 910, 485 } })
+            {
+                w.MinWidth = w.MinHeight = 0; w.Width = size[0]; w.Height = size[1];
+                foreach (string key in nav.Children.OfType<RadioButton>().Select(b => (string)b.Tag).ToList())
+                {
+                    Open(m, key);
+                    if (key == "ram" || key == "cache") { await Until(() => All<CheckBox>(page).Any()); w.UpdateLayout(); }
+                    List<string> outside = All<FrameworkElement>(page).Where(x => x.IsVisible && (x is TextBlock || x is Button || x is CheckBox) && (where(x, page).Right > page.ActualWidth + 1 || where(x, page).Left < -5)).Select(x => x + "").ToList();
+                    if (outside.Count > 0) Check(false, "layout: " + key + " fits " + size[0] + ": " + string.Join(", ", outside));
+                    if (key == "home" || key == "ram" || key == "cache") Shot(w, Path.Combine(shots, "layout-" + (it ? "it-" : "en-") + size[0] + "-" + key + ".png"), size[1]);
+                }
+                Open(m, "home");
+                Rect b1 = where(apply, (FrameworkElement)w.Content);
+                Check(b1.Right <= ((FrameworkElement)w.Content).ActualWidth && b1.Bottom <= ((FrameworkElement)w.Content).ActualHeight, "layout: Apply is inside the window at " + size[0] + "x" + size[1] + (it ? ", Italian" : ""));
+            }
+        }
+        Txt.Italian = false;
+        w.Close();
+    }
+
     class GrumpyTweak : RegTweak { public override void Restore(Dictionary<string, string> saved) { base.Restore(saved); throw new UnauthorizedAccessException(); } }
 
     /// Things that look different on other PCs.
@@ -782,6 +1083,58 @@ static class Tests
         foreach (string f in new[] { main, Path.Combine(modes, @"bin\bg3_dx11.exe"), Path.Combine(modes, @"bin\bg3tool.exe"), Path.Combine(modes, @"w\x64\witcher3.exe"), Path.Combine(modes, @"w\x64_dx12\witcher3.exe"), Path.Combine(star, "StarCraft II.exe"), Path.Combine(star, @"Versions\Base1\SC2_x64.exe") }) { Directory.CreateDirectory(Path.GetDirectoryName(f)); File.WriteAllText(f, "x"); }
         Check(Games.OtherModes(main).Select(Path.GetFileName).SequenceEqual(new[] { "bg3_dx11.exe" }) && Games.OtherModes(Path.Combine(modes, @"w\x64\witcher3.exe")).Single().EndsWith(@"x64_dx12\witcher3.exe"), "games: the program of the other graphics mode is found too");
         Check(Games.MainExe(star, "StarCraft II").EndsWith("SC2_x64.exe") && Games.IsGameExe("CrashBandicoot4.exe") && !Games.IsGameExe("CrashReportClient.exe") && Games.IsGame("Call of Duty: Vanguard"), "games: StarCraft II, Crash Bandicoot and Call of Duty: Vanguard");
+        FriendPcTests();
+    }
+
+    /// Damaged, slimmed-down or shared PCs, and other languages.
+    static void FriendPcTests()
+    {
+        Func<int> off = () => { throw new System.ComponentModel.Win32Exception(2138); }; // the Workstation service is off
+        Check(Native.InDomain(() => 3, () => false) && !Native.InDomain(() => 2, () => true), "company PC: the usual answer counts");
+        bool home = false, work = false;
+        try { home = !Native.InDomain(off, () => false); work = Native.InDomain(off, () => true) && Native.InDomain(() => 0, () => true); } catch (System.ComponentModel.Win32Exception) { }
+        Check(home && work, "company PC: still told apart when the Workstation service is off");
+        Check(Throws_(() => Native.InDomain(off, () => { throw new System.ComponentModel.Win32Exception(5); })), "company PC: no answer at all is not taken for a private PC");
+        Check(Native.PolicyInDomain() == Native.InDomain(), "company PC: both ways agree on this PC");
+
+        string cpu = "";
+        List<string> cards = new List<string>();
+        try { cpu = Hardware.CpuName(() => { throw new Exception("WMI"); }); } catch (Exception) { }
+        try { cards = Hardware.GpuNames(() => { throw new Exception("WMI"); }); } catch (Exception) { }
+        Check(cpu.Length > 3 && cpu == cpu.Trim(), "damaged WMI: the processor is still known: " + cpu);
+        Check(cards.Count > 0 && cards.Distinct().Count() == cards.Count, "damaged WMI: the graphics cards are still known: " + string.Join(", ", cards));
+
+        int speed = Hardware.RamSpeed, type = Hardware.RamType;
+        Hardware.RamType = 34; Hardware.RamSpeed = 0;
+        Guide ram = Catalogue.Guides().First(g => g.Id == "guide-ram");
+        Hardware.RamType = type; Hardware.RamSpeed = speed;
+        Check(!ram.Attention && ram.Status == "", "memory: an unknown speed is not called slow");
+
+        string name = @"Local\PCOptimizerTest-" + Guid.NewGuid().ToString("N");
+        using (System.Threading.Mutex a = Program.OnlyCopy(name)) Check(a != null && Program.OnlyCopy(name) == null, "second copy: noticed");
+        // What a copy started as administrator looks like to a normal one.
+        System.Security.AccessControl.MutexSecurity others = new System.Security.AccessControl.MutexSecurity();
+        others.AddAccessRule(new System.Security.AccessControl.MutexAccessRule(new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null), System.Security.AccessControl.MutexRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+        bool fresh, seen = false;
+        using (new System.Threading.Mutex(false, name + "-admin", out fresh, others)) try { seen = Program.OnlyCopy(name + "-admin") == null; } catch (UnauthorizedAccessException) { }
+        Check(seen, "second copy: noticed even when the first one was started as administrator");
+
+        string file = Path.Combine(dir, "settings", "odd.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(file));
+        File.WriteAllText(file, "{\"Language\":\"it\",\"Closed\":[null,{\"Name\":\"x\"}],\"ClosedAt\":-5}");
+        Settings odd = new Settings(file);
+        Check(odd.Now.Language == "it" && odd.Now.ClosedAt == 0 && odd.Now.Closed.Count == 1, "settings: impossible values are dropped, the rest is kept");
+
+        System.Globalization.CultureInfo mine = System.Threading.Thread.CurrentThread.CurrentCulture;
+        try
+        {
+            // In Turkish, "I" and "i" are different letters.
+            System.Threading.Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("tr-TR");
+            Drivers.Package p = Drivers.Parse("[VERSION]\r\nProvider=%NVIDIA%\r\nClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}\r\nDriverVer=08/01/2026, 32.0.16.1062\r\n[Strings]\r\nnvidia=\"NVIDIA\"\r\n");
+            Check(p != null && p.Provider == "NVIDIA", "Turkish Windows: graphics drivers are recognised");
+            Check(Report.Redact(@"c:\users\mia\x MIA-PC", "Mia", "MIA-PC") == @"c:\users\***\x ***-PC", "Turkish Windows: the report still leaves out names");
+        }
+        finally { System.Threading.Thread.CurrentThread.CurrentCulture = mine; }
     }
 
     static void GameTests()
@@ -807,9 +1160,99 @@ static class Tests
         string items = Path.Combine(root, "epic"); Directory.CreateDirectory(items);
         Action<string, string, string, string> item = (n, name, main, half) => File.WriteAllText(Path.Combine(items, n + ".item"), "{\"DisplayName\":\"" + name + "\",\"AppName\":\"" + n + "\",\"MainGameAppName\":\"" + main + "\",\"bIsIncompleteInstall\":" + half + ",\"LaunchExecutable\":\"bin/seven.exe\",\"InstallLocation\":\"" + Path.Combine(common, "Engine7").Replace("\\", "/") + "\"}");
         item("a", "Seven", "a", "false"); item("b", "Seven Add-on", "a", "false"); item("c", "Half", "c", "true"); File.WriteAllText(Path.Combine(items, "d.item"), "{");
-        List<Games.Game> epic = Games.Epic(items);
+        List<Games.Game> epic = Games.Epic(items, "");
         Check(epic.Count == 1 && epic[0].Name == "Seven" && epic[0].Exe == alone, "games: Epic, without add-ons and unfinished downloads");
         Check(new[] { "Riot Client", "Riot Vanguard", "Battlestate Games Launcher 15.2", "Ubisoft Connect", "EA app", "Battle.net", "", null }.All(n => !Games.IsGame(n)) && new[] { "VALORANT", "Teamfight Tactics", "RV There Yet?", "Overwatch 2" }.All(Games.IsGame), "games: launchers are not games");
+    }
+
+    /// Made-up files and registry entries, written the way each launcher writes them.
+    static void LauncherTests()
+    {
+        string root = Path.Combine(dir, "launchers"), key = Scratch + @"\Launchers";
+        Func<string, string> at = p => Path.Combine(root, p);
+        Action<string, string> write = (p, text) => { Directory.CreateDirectory(Path.GetDirectoryName(at(p))); File.WriteAllText(at(p), text); };
+        Func<IEnumerable<Games.Game>, string> names = l => string.Join("|", l.Select(g => g.Name));
+        Func<IEnumerable<Games.Game>, string> exes = l => string.Join("|", Games.Join(l, new string[0], x => false).Select(g => g.Name + "=" + Path.GetFileName(g.Exe)));
+        Action<string, object[]> entry = (name, values) => { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(key + "\\" + name)) for (int i = 0; i < values.Length; i += 2) k.SetValue((string)values[i], values[i + 1]); };
+        Func<string, Func<RegistryKey, Games.Game>, List<Games.Game>> each = (list, read) => { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(key + "\\" + list)) return Games.Each(k, read); };
+
+        // Epic: the old launcher's files.
+        write(@"new\Epic\bin\epic.exe", "game"); write(@"old\Stay\stay.exe", "game");
+        Func<string, string> json = p => at(p).Replace("\\", "\\\\");
+        Action<string, string, string, string> item = (app, name, folder, sort) => write(@"m\" + app + ".item", "{\"FormatVersion\":0,\"bIsIncompleteInstall\":false,\"LaunchExecutable\":\"bin/epic.exe\",\"DisplayName\":\"" + name + "\",\"InstallLocation\":\"" + json(folder) + "\",\"AppCategories\":[" + sort + "],\"AppName\":\"" + app + "\",\"MainGameAppName\":\"" + app + "\"}");
+        item("Moved", "Moved Game", @"gone\Epic", "\"public\",\"games\",\"applications\""); item("Removed", "Removed Game", @"gone\Other", "\"games\""); item("UE_5.6", "Engine 5.6", @"new\Epic", "\"engines\""); item("Extra", "Extra", @"new\Epic", "\"addons\"");
+        write(@"m\empty.item", ""); write(@"m\null.item", "null");
+        write("list.dat", "{\"InstallationList\":[{\"InstallLocation\":\"" + json(@"new\Epic") + "\",\"NamespaceId\":\"n\",\"ItemId\":\"i\",\"ArtifactId\":\"Moved\",\"AppVersion\":\"1\",\"AppName\":\"Moved\"},3]}");
+        Check(exes(Games.Epic(at("m"), at("list.dat"))) == "Moved Game=epic.exe", "launchers: Epic, also after a move, without the engine, add-ons, empty files and removed games: " + exes(Games.Epic(at("m"), at("list.dat"))));
+        Check(exes(Games.Epic(at("m"), at("nothing.dat"))) == "" && Games.Epic(at("nowhere"), "").Count == 0, "launchers: Epic without its files");
+
+        // GOG: strings only, one add-on, one damaged entry in front, one game on a drive that is gone.
+        write(@"gog\Witch\bin\witch.exe", "game"); write(@"gog\Witch\Launcher.exe", "a bigger launcher");
+        entry(@"gog\1", new object[] { "gameName", "Damaged", "path", "C:\\a|b\0c", "exe", "x.exe" });
+        entry(@"gog\2", new object[] { "gameID", "2", "gameName", "Witch", "path", at(@"gog\Witch"), "exe", at(@"gog\Witch\Launcher.exe"), "dependsOn", "" });
+        entry(@"gog\3", new object[] { "gameName", "Witch Add-on", "path", at(@"gog\Witch"), "exe", at(@"gog\Witch\bin\witch.exe"), "dependsOn", "2" });
+        entry(@"gog\4", new object[] { "gameName", "Elsewhere", "path", at("unplugged"), "exe", at(@"unplugged\e.exe") });
+        entry(@"gog\5", new object[] { "gameName", "Number", "path", 5, "exe", 7 });
+        Check(exes(each("gog", Games.Gog)) == "Witch=witch.exe", "launchers: GOG, the game and not its launcher, and one bad entry hides nothing: " + exes(each("gog", Games.Gog)));
+
+        // Windows' list of installed programs.
+        write(@"cod\cod.exe", "game"); write(@"gta\GTA.exe", "game"); write(@"gta\PlayGTA_launcher.exe", "bigger than the game"); write(@"ea\Two\two.exe", "game"); write(@"ea\Two\__Installer\installerdata.xml", "<DiPManifest/>"); write(@"ea\Two\__Installer\Cleanup.exe", "bigger than the game");
+        Action<string, string, string, string, string> program = (id, name, by, folder, remove) => entry(@"programs\" + id, new object[] { "DisplayName", name, "Publisher", by, "InstallLocation", folder, "UninstallString", remove });
+        program("a", "Call", "Activision", at("cod"), "\"C:\\ProgramData\\Battle.net\\Agent\\Blizzard Uninstaller.exe\" --lang=enUS --uid=auks --displayname=\"Call\"");
+        program("b", "Auto", "Somebody", "\"" + at("gta") + "\"", "\"C:\\Program Files\\Rockstar Games\\Launcher\\Launcher.exe\" -enableFullMode -uninstall=gta5");
+        program("c", "Two", "Hazel", at(@"ea\Two") + "\\", "C:\\Program Files\\Common Files\\EAInstaller\\{0}\\Cleanup.exe uninstall_game -autologging");
+        entry(@"programs\d", new object[] { "DisplayName", "Stay", "Publisher", "A studio", "InstallLocation", at(@"old\Stay").Replace('\\', '/'), "EpicAppId", "abc" });
+        program("e", "Origin", "Electronic Arts, Inc.", at("cod"), ""); program("f", "Shared", "Ubisoft", @"C:\Program Files (x86)\", ""); program("g", "Editor", "Somebody", at("cod"), "x.exe");
+        entry(@"programs\h", new object[] { "DisplayName", "Unreal Engine", "InstallLocation", at("cod"), "EpicAppId", "UE_5.6" });
+        Check(exes(each("programs", Games.Program)) == "Auto=GTA.exe|Call=cod.exe|Stay=stay.exe|Two=two.exe", "launchers: Battle.net, Rockstar, EA and Epic's new launcher whoever the publisher is, without launchers and shared folders: " + exes(each("programs", Games.Program)));
+
+        // Ubisoft writes slashes the other way round and one at the end.
+        write(@"ubi\games\Some Game\SomeGame.exe", "game");
+        entry(@"ubi\1", new object[] { "InstallDir", at(@"ubi\games\Some Game").Replace('\\', '/') + "/" }); entry(@"ubi\2", new object[] { "Language", "en-US" });
+        List<Games.Game> twice = each("ubi", Games.Ubisoft);
+        Check(exes(twice) == "Some Game=SomeGame.exe" && exes(new[] { new Games.Game { Name = "Better Name", Folder = at(@"ubi\games\Some Game") } }.Concat(twice)) == "Better Name=SomeGame.exe", "launchers: Ubisoft, and a game in two lists counts once");
+
+        write(@"drive\EA Games\Two\two.exe", "game"); write(@"drive\EA Games\Two\__Installer\installerdata.xml", "<game/>"); write(@"drive\EA Games\Not one\x.exe", "x");
+        Check(exes(Games.Ea(at("drive"))) == "Two=two.exe" && Games.Ea(at("nowhere")).Count == 0, "launchers: EA games in the usual folder of a drive");
+
+        // Xbox: the same bytes as on a real PC, plus a second folder.
+        Action<string, string[]> marker = (p, folders) => { Directory.CreateDirectory(at(p)); File.WriteAllBytes(Path.Combine(at(p), ".GamingRoot"), Encoding.ASCII.GetBytes("RGBX").Concat(BitConverter.GetBytes(folders.Length)).Concat(Encoding.Unicode.GetBytes(string.Join("\0", folders) + "\0")).ToArray()); };
+        marker("xbox", new[] { "XboxGames", "More" });
+        Func<string, string, string> config = (exe, name) => "<Game configVersion=\"1\"><Identity Name=\"N\" Publisher=\"CN=P\" Version=\"1.0.0.0\"/><ExecutableList><Executable Name=\"gamelaunchhelper.exe\"/><Executable Name=\"" + exe + "\" TargetDeviceFamily=\"PC\" Id=\"Game\"/></ExecutableList><ShellVisuals DefaultDisplayName=\"" + name + "\"/></Game>";
+        write(@"xbox\XboxGames\Race 5\Content\MicrosoftGame.config", config(@"bin\race.exe", "ms-resource:Name")); write(@"xbox\More\Half\Content\MicrosoftGame.config", config("half.exe", "Half\u2122 Game"));
+        write(@"xbox\XboxGames\Bad\Content\MicrosoftGame.config", "<Game"); write(@"xbox\XboxGames\Bad\Content\bad.exe", "game"); Directory.CreateDirectory(at(@"xbox\XboxGames\GameSave\wgs"));
+        List<Games.Game> xbox = Games.Xbox(at("xbox"));
+        Check(string.Join("|", xbox.OrderBy(g => g.Name).Select(g => g.Name + "=" + g.Exe.Substring(at("xbox").Length))) == @"Bad=\XboxGames\Bad\Content\bad.exe|Half Game=\More\Half\Content\half.exe|Race 5=\XboxGames\Race 5\Content\bin\race.exe", "launchers: Xbox games in every folder the drive names, not the saved games: " + names(xbox));
+        File.WriteAllBytes(at(@"xbox\.GamingRoot"), new byte[] { 82, 71, 66 }); Check(Games.Xbox(at("xbox")).Count == 0 && Games.Xbox(at("nowhere")).Count == 0, "launchers: a broken Xbox file, or none");
+        Check(Catalogue.XboxGuide(0).Count == 0 && Details.Of(Catalogue.XboxGuide(2).Single().Id) != null, "launchers: the page for Xbox games shows only when there are any, and is explained");
+        Registry.CurrentUser.DeleteSubKeyTree(key, false);
+    }
+
+    /// Made-up tasks, never real ones: the reader gets only text.
+    static void TaskTests()
+    {
+        string exe = Path.Combine(dir, "tasks", "Notes.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(exe)); File.WriteAllText(exe, "x");
+        HashSet<string> me = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "S-1-5-21-1", @"PC\me" };
+        Func<string, string, string, string> xml = (triggers, command, settings) => "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\"><RegistrationInfo/><Triggers>" + triggers + "</Triggers><Settings>" + settings + "</Settings><Actions Context=\"Author\"><Exec><Command>" + command + "</Command><Arguments>-a</Arguments></Exec></Actions></Task>";
+        const string on = "<LogonTrigger><Enabled>true</Enabled></LogonTrigger>";
+        TaskStartup t = SignInTasks.Read(@"\Some Folder\Notes S-1-5-21-1-2-3-1001", xml(on, "\"" + exe + "\"", "<Hidden>true</Hidden>"), me);
+        Check(t != null && t.Title.ToString() == "Notes" && t.Program == exe && !t.IsOn() && t.Id.StartsWith("startup|task|") && Report.Private(t.Id) && Details.Of(t.Id) != Details.Of("startup|x") && Details.Of(t.Id) != null, "tasks: a program that starts at sign-in is found, and stays out of the report");
+        Check(SignInTasks.Read(@"\a", xml(on, exe, "<Enabled>false</Enabled>"), me).IsOn(), "tasks: one that is already off");
+        Func<string, bool> listed = trigger => SignInTasks.Read(@"\a", xml(trigger, exe, ""), me) != null;
+        Check(listed("<LogonTrigger><UserId>pc\\ME</UserId></LogonTrigger>") && listed("<LogonTrigger><UserId>S-1-5-21-1</UserId></LogonTrigger>") && !listed("<LogonTrigger><UserId>PC\\other</UserId></LogonTrigger>") && !listed("<LogonTrigger><Enabled>false</Enabled></LogonTrigger>") && !listed("<BootTrigger/><CalendarTrigger/>") && listed("<CalendarTrigger/>" + on) && !listed(""), "tasks: only this user's sign-in counts");
+        Func<string, string, bool> shown = (path, command) => SignInTasks.Read(path, xml(on, command, ""), me) != null;
+        string bad = Path.Combine(dir, "tasks", "Riot Vanguard", "vgtray.exe"); Directory.CreateDirectory(Path.GetDirectoryName(bad)); File.WriteAllText(bad, "x");
+        Check(!shown(@"\a", @"%windir%\System32\cmd.exe") && !shown(@"\a", "notes.exe") && !shown(@"\a", exe + "x") && !shown(@"\a", bad) && !shown(@"\Realtek Audio", exe) && !shown(@"\Some Antivirus", exe) && !shown(@"\X Driver Update", exe) && !shown(@"\MicrosoftEdgeUpdateTaskMachineCore", exe), "tasks: never Windows' own programs, missing ones, security, drivers or anti-cheats");
+        Engine e = new Engine(NewJournal());
+        RunReport r = e.Apply(new List<Tweak> { t }, false);
+        Check(r.Results.Single().Outcome == Outcome.Failed && !e.Journal.Has(t.Id) && !t.Admin, "tasks: nothing can switch one off");
+        Scan.Row row = Scan.Of(new Tweak[] { t }, NewJournal()).Rows.Single();
+        Check(row.Blocked != null && row.Current == exe, "tasks: shown without a switch");
+        System.Diagnostics.Stopwatch w = System.Diagnostics.Stopwatch.StartNew();
+        List<Tweak> real = SignInTasks.All();
+        Console.WriteLine("  sign-in tasks on this PC: " + real.Count + ", " + w.ElapsedMilliseconds + " ms");
+        Check(real.All(x => x.Blocked() != null && !x.Admin), "tasks: this PC's own can be read");
     }
 
     /// A made-up PC: no real program, folder or setting is touched.
@@ -853,6 +1296,9 @@ static class Tests
             Engine e = new Engine(NewJournal()) { Elevate = j => { throw new InvalidOperationException(); } };
             List<Tweak> list = new List<Tweak> { t };
             Check(!t.IsOn() && t.Present() && t.Blocked() == null && t.Warning().Contains("Undo installs"), "OneDrive: found, for " + kind);
+            pc.Administrator = () => true;
+            Check(e.Apply(list, false).Count(Outcome.Failed) == 1 && ran.Count == 0, "OneDrive: its uninstaller never runs from an app started as administrator, for " + kind);
+            pc.Administrator = () => false;
             RunReport r = e.Apply(list, false);
             bool admin = kind == "machine";
             Check(r.Count(Outcome.Done) == 1 && ran.SequenceEqual(new[] { admin ? "own /uninstall /allusers admin" : "own /uninstall" }), "OneDrive: its own uninstaller, as administrator only when it is for everybody: " + string.Join("|", ran) + " " + r.Results[0].Error);
@@ -992,7 +1438,478 @@ static class Tests
         Check(!undone.RestoreSkipped, "restore points: undo does not mention them");
     }
 
+    static Ram.Proc P(int id, int parent, string path, long mb = 100, long started = 1) { return new Ram.Proc { Id = id, Parent = parent, Path = path, Bytes = mb << 20, Started = started }; }
+
+    static void RamTests()
+    {
+        // The rules, with made-up programs.
+        const string steam = @"C:\Program Files (x86)\Steam\", web = @"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe";
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        foreach (Ram.Known k in Ram.Apps) k.Busy = null;
+        List<Ram.Proc> all = new List<Ram.Proc>
+        {
+            P(1, 0, steam + "steam.exe", 200), P(2, 1, steam + @"bin\cef\steamwebhelper.exe", 300, 2), P(3, 1, steam + @"steamapps\common\wallpaper_engine\wallpaper64.exe", 50, 2),
+            P(10, 0, web, 400), P(11, 10, web, 500, 2), P(12, 10, @"C:\Users\x\Downloads\setup.exe", 70, 2), P(13, 10, @"C:\Program Files\BraveSoftware\Brave-Browser\Application\1\crash.exe", 5, 0),
+            P(20, 0, @"C:\Users\x\AppData\Local\Discord\app-1\Discord.exe", 600), P(30, 0, @"C:\Tools\Notes.exe", 80), P(31, 0, @"C:\Tools\Quiet.exe", 80), P(32, 0, @"C:\Tools\AsAdmin.exe", 80),
+            P(40, 0, @"C:\Program Files\NVIDIA Corporation\App\NVIDIA Overlay.exe"), P(41, 0, @"C:\Program Files\Riot Vanguard\vgtray.exe"), P(42, 0, windows + @"\notepad.exe"), P(99, 0, @"C:\me\PCOptimizer.exe")
+        };
+        Dictionary<string, string> games = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { @"D:\Fun\fun.exe", "Fun" }, { web, "Not a game" } };
+        Func<Ram.State> sort = () => Ram.Sort(all, id => id != 31 && id != 12 && id != 13, x => x.Id != 32, Path.GetFileNameWithoutExtension, games, 99);
+        Ram.State s = sort();
+        Func<string, Ram.App> app = name => s.Apps.SingleOrDefault(a => a.Name == name);
+        string[] none = new string[0];
+        Check(string.Join(",", s.Apps.Select(a => a.Name)) == "Brave,Discord,Steam,Notes", "ram: lists apps by size, never Windows, drivers, anti-cheat, itself, administrator or windowless unknown programs: " + string.Join(",", s.Apps.Select(a => a.Name)));
+        Check(app("Steam").All.Count == 2 && app("Steam").Bytes == 500L << 20 && app("Steam").Exe.EndsWith("steam.exe"), "ram: an app includes what it started from its own folder");
+        Check(app("Brave").All.Select(x => x.Id).OrderBy(x => x).SequenceEqual(new[] { 10, 11 }), "ram: an installer started by the browser, or a reused number, is not part of it");
+        Check(string.Join(",", s.Apps.Where(a => Ram.Wanted(a, none, none)).Select(a => a.Name)) == "Brave,Steam", "ram: only well-known apps are ticked at first; Discord and unknown ones stay open");
+        Check(!Ram.Wanted(app("Brave"), none, new[] { "Brave" }) && Ram.Wanted(app("Discord"), new[] { "Discord" }, none) && Ram.Wanted(app("Notes"), new[] { app("Notes").Id }, none), "ram: the user's choice wins");
+        Check(s.Games.Count == 0 && app("Steam").Locked == null, "ram: a wallpaper from Steam is not a game");
+        all.Add(P(50, 1, steam + @"steamapps\common\Dota 2\dota2.exe", 4000, 3)); s = sort();
+        Check(s.Games.SequenceEqual(new[] { "Dota 2" }) && app("Steam").Locked != null && !Ram.Wanted(app("Steam"), new[] { "Steam" }, none) && Ram.Wanted(app("Brave"), none, none) && s.Apps.All(a => a.All.All(x => x.Id != 50)), "ram: a running game is never offered, and keeps its launcher open");
+        all.RemoveAt(all.Count - 1); all.Add(P(51, 0, @"D:\Fun\fun.exe")); s = sort();
+        Check(s.Games.SequenceEqual(new[] { "Fun" }) && s.Apps.All(a => a.Name != "fun"), "ram: installed games are recognized anywhere");
+        Check(Ram.GameOf(@"C:\Riot Games\VALORANT\live\x.exe") == "VALORANT" && Ram.GameOf(@"C:\Riot Games\Riot Client\RiotClientServices.exe") == null && Ram.GameOf(@"C:\Program Files\Epic Games\Launcher\a\EpicGamesLauncher.exe") == null && Ram.GameOf(@"C:\U\Roblox\Versions\v1\RobloxPlayerBeta.exe") == "Roblox" && Ram.GameOf(@"C:\U\Roblox\Versions\v1\StudioMCP.exe") == null, "ram: launchers are told apart from games");
+        Check(Ram.Enough(new Ram.State { Free = 12L << 30 }) == 2 && Ram.Enough(new Ram.State { Free = 5L << 30 }) == 1 && Ram.Enough(new Ram.State { Free = 1L << 30 }) == 0, "ram: says when there is already enough");
+
+        RamRuleTests();
+
+        // The real thing, on small programs of our own. Nothing outside this folder is ever closed.
+        string folder = Path.Combine(dir, "apps"), me = System.Reflection.Assembly.GetExecutingAssembly().Location;
+        List<System.Diagnostics.Process> started = new List<System.Diagnostics.Process>();
+        Ram.Apps = new List<Ram.Known>();
+        Ram.Patience = 7000; Ram.Tidy = 700;
+        try
+        {
+            foreach (string kind in new[] { "normal", "hides", "asks", "family", "stranger", "owned", "browser", "returns" })
+            {
+                Directory.CreateDirectory(Path.Combine(folder, kind));
+                string exe = Path.Combine(folder, kind, "PcoTest_" + kind + ".exe");
+                File.Copy(me, exe);
+                if (kind != "stranger") Ram.Apps.Add(new Ram.Known { Name = kind, Exes = new[] { "PcoTest_" + kind }, Open = "helper " + kind, Browser = kind == "browser" });
+                started.Add(System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, "helper " + (kind == "stranger" || kind == "browser" ? "hides" : kind)) { UseShellExecute = false }));
+            }
+            Func<List<Ram.App>> mine = () => Ram.Look().Apps.Where(a => a.Exe.StartsWith(folder + "\\", StringComparison.OrdinalIgnoreCase)).ToList();
+            List<Ram.App> found = new List<Ram.App>();
+            for (int i = 0; i < 100; i++) { found = mine(); if (found.Count == 8 && found.All(a => a.Window) && found.Single(a => a.Name == "family").All.Count == 2) break; System.Threading.Thread.Sleep(100); }
+            Check(found.Count == 8 && found.All(a => a.Window && a.Windows == 1 && a.Bytes > 1 << 20), "ram: finds real programs, their windows and their memory: " + string.Join(", ", found.Select(a => a.Name + " " + (a.Bytes >> 20) + " MB")));
+            Check(found.Single(a => a.Name == "family").All.Count == 2 && found.Count(a => a.Known == null) == 1, "ram: and the helpers they started");
+            Ram.State pc = Ram.Look();
+            Check(pc.Cache > 0 && pc.Cache < pc.Free + (512L << 20), "ram: the memory cache is part of the free memory, never more: " + (pc.Cache >> 20) + " of " + (pc.Free >> 20) + " MB");
+            int steps = 0;
+            Ram.Report r = Ram.Close(found, (t, d, n) => steps++);
+            Check(string.Join(",", r.Closed.Select(c => c.Name).OrderBy(x => x)) == "browser,family,hides,normal,owned", "ram: closes apps, also ones that only hide, with their helpers: " + string.Join(",", r.Closed.Select(c => c.Name)));
+            Check(r.Asking.Where(x => x != "returns").SequenceEqual(new[] { "asks" }) && !started[2].HasExited, "ram: an app with a question is never forced");
+            Check(r.Running.Count(x => x != "browser" && x != "returns") == 1 && !started[4].HasExited, "ram: an unknown app that hides is left running, and said so");
+            Check(!started[6].HasExited && r.Running.Contains("browser"), "ram: a browser that stays in the background is never cut off, because its tabs would not come back");
+            Check(started[7].HasExited && r.Closed.All(c => c.Name != "returns") && r.Asking.Concat(r.Running).Contains("returns"), "ram: an app that starts itself again is not called closed");
+            Check(steps > 0 && r.Before > 0 && r.After > 0, "ram: measures before and after");
+            Check(mine().All(a => a.Name != "normal" && a.Name != "hides" && a.Name != "family"), "ram: the closed ones are gone from the list");
+            r.Closed.Add(new Ram.Closed { Name = "gone", Exe = Path.Combine(folder, "gone.exe") });
+            List<string> failed = Ram.Reopen(r.Closed);
+            for (int i = 0; i < 100; i++) { found = mine(); if (found.Count(a => a.Window) == 7) break; System.Threading.Thread.Sleep(100); }
+            Check(failed.SequenceEqual(new[] { "gone" }) && found.Count(a => a.Window && a.Known != null) == 7, "ram: opens them again, and names what is no longer there");
+            Func<int> running = () => System.Diagnostics.Process.GetProcesses().Count(x => x.ProcessName == "PcoTest_normal");
+            Ram.Reopen(r.Closed.Where(c => c.Name == "normal"));
+            System.Threading.Thread.Sleep(500);
+            Check(running() == 1, "ram: an app that is already open is not opened twice");
+        }
+        finally
+        {
+            foreach (System.Diagnostics.Process x in System.Diagnostics.Process.GetProcesses().Where(x => x.ProcessName.StartsWith("PcoTest_"))) try { x.Kill(); x.WaitForExit(3000); } catch (Exception) { }
+        }
+    }
+
+    /// More rules, one for each way real programs surprised us.
+    static void RamRuleTests()
+    {
+        const string riot = @"C:\Riot Games\", roblox = @"C:\U\Roblox\Versions\version-1\RobloxPlayerBeta.exe", programs = @"C:\Program Files\";
+        Dictionary<string, string> games = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { roblox, "Roblox" } };
+        HashSet<int> hidden = new HashSet<int>();
+        Func<Ram.Proc[], Ram.State> sort = all => Ram.Sort(all.ToList(), id => !hidden.Contains(id), x => true, Path.GetFileNameWithoutExtension, games, 99);
+        string[] none = new string[0];
+
+        // Two different apps with the same file name; the same app after an update.
+        Ram.State s = sort(new[] { P(1, 0, programs + @"One\launcher.exe"), P(2, 0, programs + @"Two\launcher.exe") });
+        Check(s.Apps.Count == 2 && s.Apps.Count(a => Ram.Wanted(a, new[] { s.Apps[0].Id }, none)) == 1, "ram: ticking an app never ticks another one with the same file name");
+        Func<string, string> key = path => sort(new[] { P(1, 0, path) }).Apps.Single().Id;
+        Check(key(@"C:\x\app-1.0.9\Chat.exe") == key(@"C:\x\app-1.0.10\Chat.exe") && key(@"C:\x\Chat2\Chat.exe") != key(@"C:\x\Chat3\Chat.exe"), "ram: a choice survives an update of the app");
+
+        // Games that are about to start, and one that only waits in the tray.
+        Ram.Proc client = P(5, 0, riot + @"Riot Client\RiotClientServices.exe");
+        foreach (string starter in new[] { riot + @"League of Legends\LeagueClient.exe", @"D:\SteamLibrary\steamapps\common\ELDEN RING\Game\start_protected_game.exe", programs + @"Epic Games\Fortnite\FortniteClient-Win64-Shipping_BE.exe" })
+        {
+            s = sort(new[] { client, P(6, 0, starter) });
+            Check(s.Games.Count == 1 && s.Apps.Single().Locked != null, "ram: launchers stay open while a game is starting or in its lobby: " + Path.GetFileName(starter));
+        }
+        s = sort(new[] { client, P(6, 0, @"D:\SteamLibrary\steamapps\common\Fun\UnityCrashHandler64.exe") });
+        Check(s.Games.Count == 0 && s.Apps.Single().Locked == null, "ram: a forgotten crash reporter is not a game");
+        hidden.Add(7);
+        s = sort(new[] { client, P(7, 0, roblox) });
+        Check(s.Games.Count == 0 && s.Apps.Single().Locked == null, "ram: Roblox waiting in the tray is not a running game, and is not offered");
+        hidden.Clear();
+        Check(sort(new[] { client, P(7, 0, roblox) }).Games.SequenceEqual(new[] { "Roblox" }), "ram: Roblox with a window is");
+
+        // Other people's work inside a shared program.
+        Check(sort(new[] { P(1, 0, @"C:\jdk\bin\javaw.exe"), P(2, 0, @"C:\Python\pythonw.exe"), P(3, 0, programs + @"AutoHotkey\v2\AutoHotkey64.exe") }).Apps.Count == 0 && sort(new[] { P(1, 0, @"C:\x\nodes.exe") }).Apps.Count == 1, "ram: Java, Python and scripts are never offered: it could be Minecraft, and it could not be opened again");
+
+        // Browsers.
+        s = sort(new[] { P(1, 0, programs + @"Google\Chrome Beta\Application\chrome.exe", 900), P(2, 1, programs + @"Google\Chrome Beta\Application\chrome.exe", 100, 2), P(3, 0, programs + @"Google\Chrome\Application\chrome.exe", 50) });
+        Check(string.Join("|", s.Apps.Select(a => a.Name + a.All.Count)) == "Google Chrome (Chrome Beta)2|Google Chrome1" && s.Apps[1].Id == "Google Chrome" && s.Apps[0].Exe.Contains("Beta") && s.Apps[0].Known.Open != "", "ram: the same browser installed twice is two apps, so each can be opened again");
+        s = sort(new[] { P(1, 0, programs + @"Opera\opera.exe"), P(2, 1, programs + @"Opera\120.0\opera.exe", 100, 2) });
+        Check(s.Apps.Single().All.Count == 2, "ram: but its own parts are not");
+        s = sort(new[] { P(1, 0, @"C:\U\Desktop\Tor Browser\Browser\firefox.exe"), P(2, 0, programs + @"Mozilla Firefox\firefox.exe") });
+        Check(s.Apps.Count == 2 && s.Apps.Single(a => Ram.Wanted(a, none, none)).Exe.Contains("Mozilla"), "ram: Tor Browser is not Firefox and is never ticked: it forgets everything");
+        hidden.Add(1);
+        s = sort(new[] { P(1, 0, programs + @"Microsoft\Edge\Application\msedge.exe") });
+        Check(s.Apps.Single().Locked != null, "ram: a browser that only runs in the background is not touched");
+
+        // Discord moves to a new folder when it updates.
+        string home = Path.Combine(dir, "updated");
+        Func<string, string> app = name => Path.Combine(home, name, "Chat.exe");
+        foreach (string f in new[] { "app-1.0.9", "app-1.0.10", "app-new" }) { Directory.CreateDirectory(Path.Combine(home, f)); File.WriteAllText(app(f), ""); }
+        Directory.SetCreationTimeUtc(Path.Combine(home, "app-1.0.9"), DateTime.UtcNow.AddDays(-9));
+        Directory.CreateDirectory(Path.Combine(home, "app-1.0.11")); // still downloading: no program in it
+        Check(Ram.Current(app("app-1.0.9")) == app("app-1.0.9") && Ram.Current(app("app-1.0.8")) == app("app-1.0.10"), "ram: an app that updated meanwhile is found in its new folder");
+        Check(Ram.Current(Path.Combine(home, "gone", "Chat.exe")) == null && Ram.Current(@"C:\Chat.exe") == null && Ram.Current(Path.Combine(home, "app-1.0.8", "Other.exe")) == null, "ram: and nothing else is opened in its place");
+    }
+
+    /// Everything happens in a made-up home folder.
+    static void CacheTests()
+    {
+        string root = Path.Combine(dir, "home"), away = Path.Combine(dir, "away");
+        DiskCache.Home h = new DiskCache.Home { Local = Path.Combine(root, "Local"), Roaming = Path.Combine(root, "Roaming"), Low = Path.Combine(root, "LocalLow") };
+        DateTime now = DateTime.UtcNow, limit = now.AddDays(-7), old = now.AddDays(-20);
+        Action<string, int> file = (p, kb) => { Directory.CreateDirectory(Path.GetDirectoryName(p)); File.WriteAllBytes(p, new byte[kb * 1024]); };
+        Action<string> age = p => { if (Directory.Exists(p)) { foreach (string e in Directory.GetFileSystemEntries(p, "*", SearchOption.AllDirectories)) if (Directory.Exists(e)) Directory.SetCreationTimeUtc(e, old); else { File.SetCreationTimeUtc(e, old); File.SetLastWriteTimeUtc(e, old); } Directory.SetCreationTimeUtc(p, old); } else { File.SetCreationTimeUtc(p, old); File.SetLastWriteTimeUtc(p, old); } };
+        string brave = Path.Combine(h.Local, @"BraveSoftware\Brave-Browser\User Data"), steam = Path.Combine(h.Local, @"Steam\htmlcache"), discord = Path.Combine(h.Roaming, "discord"), temp = Path.Combine(h.Local, "Temp"), dx = Path.Combine(h.Local, @"NVIDIA\DXCache");
+        string[] keep = { brave + @"\Default\Login Data", brave + @"\Default\Network\Cookies", brave + @"\Default\History", brave + @"\Default\Local Storage\x", brave + @"\Local State", brave + @"\Profile 1\Bookmarks", steam + @"\Default\Network\Cookies", steam + @"\Default\Local Storage\y", discord + @"\Local Storage\token", discord + @"\Network\Cookies",
+            h.Local + @"\SomeGame\Saved\save.sav", h.Roaming + @"\Cache\other.txt", h.Local + @"\Google\notes.txt", away + @"\precious.txt" };
+        foreach (string k in keep) file(k, 1);
+        foreach (string c in new[] { brave + @"\Default\Cache\Cache_Data\a", brave + @"\Default\Code Cache\js\b", brave + @"\Profile 1\GPUCache\c", brave + @"\ShaderCache\d", steam + @"\Default\Cache\e", discord + @"\Cache\f", dx + @"\g.nvph" }) file(c, 1024);
+        File.SetAttributes(brave + @"\Default\Cache\Cache_Data\a", FileAttributes.ReadOnly);
+        // Temp: old things go, new ones stay, and an old folder with one new file stays whole.
+        foreach (string t in new[] { @"\old.tmp", @"\oldfolder\x\y.bin", @"\mixed\old.dll", @"\Low\z.tmp", @"\empty\inner\q" }) { file(temp + t, 512); }
+        File.Delete(temp + @"\empty\inner\q");
+        foreach (string t in new[] { @"\old.tmp", @"\oldfolder", @"\mixed", @"\Low", @"\empty" }) age(temp + t);
+        file(temp + @"\mixed\new.log", 1); file(temp + @"\new.tmp", 512); file(temp + @"\copied.tmp", 512); File.SetLastWriteTimeUtc(temp + @"\copied.tmp", old);
+        // Links to somewhere else, inside a cache and in place of one.
+        Action<string, string> link = (at, to) => { Directory.CreateDirectory(Path.GetDirectoryName(at)); using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c mklink /J \"" + at + "\" \"" + to + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })) p.WaitForExit(); };
+        link(brave + @"\Default\Cache\way out", away); link(Path.Combine(h.Local, "D3DSCache"), away); link(temp + @"\linked", away);
+        Check(File.Exists(brave + @"\Default\Cache\way out\precious.txt"), "cache: the test links work");
+
+        string open = "Discord";
+        Func<string, bool> running = p => p == open;
+        List<DiskCache.Item> all = DiskCache.Look(h, running, limit);
+        Func<string, DiskCache.Item> item = id => all.Single(i => i.Id == id);
+        Check(item("Brave").Bytes == 4 << 20 && item("Steam").Bytes == 1 << 20 && item("shaders").Bytes == 1 << 20 && item("Google Chrome").Bytes == 0, "cache: measures every profile, never through a link");
+        Check(item("temp").Bytes == 1536 << 10, "cache: counts only old temporary files, and only whole folders: " + item("temp").Bytes / 1024 + " KB");
+        string[] none = new string[0];
+        Check(string.Join(",", all.Where(i => DiskCache.Wanted(i, none, none)).Select(i => i.Id)) == "Brave,Steam,temp", "cache: open apps, Discord and shaders are not ticked by themselves");
+        Check(!DiskCache.Wanted(item("Brave"), none, new[] { "Brave" }) && !DiskCache.Wanted(item("shaders"), new[] { "shaders" }, none) && !DiskCache.Wanted(item("Discord"), new[] { "Discord" }, none), "cache: the user's choice wins, except for open apps");
+        Check(!DiskCache.Wanted(new DiskCache.Item { Id = "x", Bytes = 1000 }, new[] { "x" }, none), "cache: what is too small to be listed is not deleted either");
+        DiskCache.Report r;
+        // One file is in use; Steam was opened at the last moment.
+        List<DiskCache.Item> chosen = all.Where(i => DiskCache.Wanted(i, none, none)).ToList();
+        open = "steam";
+        using (new FileStream(brave + @"\ShaderCache\d", FileMode.Open, FileAccess.Read, FileShare.None)) r = DiskCache.Clean(h, chosen, running, limit, (t, d, n) => { });
+        Check(r.Freed == (3 << 20) + (1536 << 10) && r.Kept == 1 << 20 && r.Open.SequenceEqual(new[] { "Steam" }), "cache: reports what was deleted, in use and skipped: " + r.Freed + " " + r.Kept);
+        Check(keep.All(File.Exists), "cache: logins, history, saves and everything behind a link are still there: " + string.Join(", ", keep.Where(k => !File.Exists(k))));
+        Check(File.Exists(steam + @"\Default\Cache\e") && File.Exists(discord + @"\Cache\f") && File.Exists(dx + @"\g.nvph"), "cache: what was not chosen, or was opened meanwhile, stays");
+        Check(!File.Exists(temp + @"\old.tmp") && !Directory.Exists(temp + @"\oldfolder") && !Directory.Exists(temp + @"\empty") && Directory.Exists(temp + @"\Low") && !File.Exists(temp + @"\Low\z.tmp"), "cache: old temporary files go, with their empty folders");
+        Check(File.Exists(temp + @"\mixed\old.dll") && File.Exists(temp + @"\mixed\new.log") && File.Exists(temp + @"\new.tmp") && File.Exists(temp + @"\copied.tmp"), "cache: a folder still in use, and files made this week, stay");
+        r = DiskCache.Clean(h, all.Where(i => i.Shaders).ToList(), running, limit, (t, d, n) => { });
+        Check(r.Freed == 1 << 20 && !File.Exists(dx + @"\g.nvph") && Directory.Exists(dx) && keep.All(File.Exists), "cache: resetting shaders deletes only shaders");
+        foreach (string f in DiskCache.Items(h).SelectMany(i => i.Folders)) if (!f.StartsWith(root + "\\") || f.Length < root.Length + 10) Check(false, "cache: strange folder " + f);
+        foreach (string l in new[] { brave + @"\Default\Cache\way out", Path.Combine(h.Local, "D3DSCache"), temp + @"\linked" }) Directory.Delete(l);
+
+        // The memory cache: the hand-over asks for this and nothing else, and without permission Windows refuses.
+        Job sent = null;
+        Engine asks = new Engine(NewJournal()) { Elevate = j => { sent = j; return Engine.Execute(j, null); } };
+        int flags = asks.EmptyCache();
+        Check(sent.EmptyCache && !sent.RestorePoint && !sent.ListPoints && sent.Ids.Count == 0, "memory cache: asks for nothing else");
+        if (!Engine.IsElevated()) Check((flags & Engine.BitTweakFailed) != 0 && (flags & Engine.BitFinished) != 0 && (flags >> 8 & 0xFFFF) == 1300, "memory cache: without an administrator Windows refuses, and the reason comes back: " + (flags >> 8));
+    }
+
+    /// The ways a clean-up could break something: files in use, a program that starts meanwhile, an unfinished setup, other folders.
+    static void CacheSafetyTests()
+    {
+        string root = Path.Combine(dir, "safe");
+        DiskCache.Home h = new DiskCache.Home { Local = Path.Combine(root, "Local"), Roaming = Path.Combine(root, "Roaming"), Low = Path.Combine(root, "LocalLow") };
+        DateTime limit = DateTime.UtcNow.AddDays(-7), old = limit.AddDays(-9);
+        Func<string, string> file = p => { Directory.CreateDirectory(Path.GetDirectoryName(p)); File.WriteAllBytes(p, new byte[1024]); return p; };
+        Action<string> age = p => { foreach (string e in Directory.GetFileSystemEntries(p, "*", SearchOption.AllDirectories)) if (Directory.Exists(e)) Directory.SetCreationTimeUtc(e, old); else { File.SetCreationTimeUtc(e, old); File.SetLastWriteTimeUtc(e, old); } };
+        Action<string, int, int> step = (t, d, n) => { };
+        Func<string, bool> nobody = p => false;
+        Func<string, DiskCache.Item> item = id => DiskCache.Items(h).Single(i => i.Id == id);
+        Func<string, Func<string, bool>, DiskCache.Report> clean = (id, running) => DiskCache.Clean(h, new List<DiskCache.Item> { item(id) }, running, limit, step);
+
+        // Temp: a program unpacked itself here long ago and runs now. Windows locks only the library it has loaded.
+        string temp = Path.Combine(h.Local, "Temp"), app = Path.Combine(temp, "app"), open = Path.Combine(temp, "open"), setup = Path.Combine(temp, "{setup}"), far = Path.Combine(temp, "far");
+        string library = file(app + @"\z.dll"), beside = file(app + @"\a.json"), opened = file(open + @"\sub\z.log"), quiet = file(open + @"\a.txt"), next = file(setup + @"\next.msi"), last = file(temp + @"\last.tmp"), gone = file(temp + @"\done\x.tmp");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "version.dll"), library, true);
+        Directory.CreateDirectory(far);
+        string deep = far + @"\" + new string('d', 120) + @"\" + new string('e', 120);
+        using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c mkdir \"\\\\?\\" + deep + "\" & echo x> \"\\\\?\\" + deep + "\\x\"") { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit();
+        file(far + @"\a.txt");
+        foreach (string f in new[] { app, open, setup, Path.Combine(temp, "done") }) { age(f); Directory.SetCreationTimeUtc(f, old); }
+        foreach (string f in new[] { last, far + @"\a.txt" }) { File.SetCreationTimeUtc(f, old); File.SetLastWriteTimeUtc(f, old); }
+        Directory.SetCreationTimeUtc(far, old); Directory.SetCreationTimeUtc(far + @"\" + new string('d', 120), old);
+        File.SetAttributes(quiet, FileAttributes.ReadOnly);
+        h.Waiting = new[] { @"\??\C:\Users\SOMEBO~1\AppData\Local\Temp\{SETUP}\next.msi", @"!\??\C:\Program Files\x\next.msi", @"*1\??\" + last, "" };
+        IntPtr loaded = LoadLibrary(library);
+        DiskCache.Report r;
+        using (new FileStream(opened, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) r = clean("temp", nobody);
+        Check(loaded != IntPtr.Zero && File.Exists(library) && File.Exists(beside), "cache: an old folder whose program is running stays whole");
+        Check(File.Exists(opened) && File.Exists(quiet) && File.GetAttributes(quiet) == FileAttributes.ReadOnly && r.Kept > 2048, "cache: so does one with an open file, and the rest of it is not even marked differently");
+        Check(File.Exists(next) && File.Exists(last), "cache: what a setup program left for the next restart stays");
+        Check(File.Exists(far + @"\a.txt"), "cache: a folder with names too long to check stays whole");
+        Check(!Directory.Exists(temp + @"\done") && r.Freed == 1024, "cache: and other old folders still go: " + r.Freed);
+        FreeLibrary(loaded); h.Waiting = new string[0]; File.SetAttributes(quiet, FileAttributes.Normal);
+        clean("temp", nobody);
+        Check(!Directory.Exists(app) && !Directory.Exists(open) && !Directory.Exists(setup) && !File.Exists(last), "cache: they go once nobody uses them");
+        // Only the long form of the path can remove it again.
+        using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c rmdir /s /q \"\\\\?\\" + far + "\"") { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit();
+
+        // A browser that starts while its cache is being deleted, and a read-only file it holds.
+        string cache = Path.Combine(h.Local, @"BraveSoftware\Brave-Browser\User Data\Default\Cache\Cache_Data");
+        for (int i = 0; i < 450; i++) file(cache + @"\f_" + i.ToString("000"));
+        int asked = 0;
+        r = clean("Brave", p => ++asked > 1);
+        Check(r.Open.SequenceEqual(new[] { "Brave" }) && r.Freed == 199 << 10 && Directory.GetFiles(cache).Length == 251, "cache: stops when the browser is opened meanwhile: " + r.Freed / 1024);
+        string held = Path.Combine(cache, "f_449");
+        File.SetAttributes(held, FileAttributes.ReadOnly | FileAttributes.Hidden);
+        using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.Read)) r = clean("Brave", nobody);
+        Check(r.Kept == 1024 && Directory.GetFiles(cache).Length == 1 && File.GetAttributes(held) == (FileAttributes.ReadOnly | FileAttributes.Hidden), "cache: a file in use keeps its marks");
+        File.SetAttributes(held, FileAttributes.Normal);
+
+        // Places added later: the cache goes, everything next to it stays.
+        string store = Path.Combine(h.Local, @"Packages\SpotifyAB.SpotifyMusic_zpdnekdrzrea0"), teams = Path.Combine(h.Local, @"Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams"), gx = Path.Combine(h.Roaming, @"Opera Software\Opera GX Stable");
+        string[] goes = { h.Local + @"\Spotify\Data\00\a.file", h.Local + @"\Spotify\Browser\Cache\Cache_Data\b", store + @"\LocalCache\Spotify\Data\01\c.file", store + @"\LocalCache\Spotify\Browser\Code Cache\d", store + @"\LocalCache\Spotify\Default\GPUCache\e",
+            teams + @"\EBWebView\GrShaderCache\f", teams + @"\EBWebView\WV2Profile_tfw\Cache\g", teams + @"\EBWebView\Default\Cache\h", h.Roaming + @"\discordptb\Cache\i", h.Roaming + @"\discordcanary\Code Cache\j",
+            gx + @"\GPUCache\k", gx + @"\_side_profiles\One\Code Cache\l", h.Roaming + @"\Opera Software\Opera Stable\Default\GPUCache\m", h.Low + @"\NVIDIA\DXCache\n.nvph", h.Low + @"\AMD\DxCache\o.parc" };
+        string[] stays = { h.Local + @"\Spotify\Storage\00\song.file", h.Local + @"\Spotify\Browser\Network\Cookies", store + @"\LocalState\Spotify\Storage\00\song.file", store + @"\LocalState\Spotify\prefs", store + @"\LocalCache\Spotify\Browser\Local Storage\x", store + @"\LocalCache\Spotify\Local State",
+            teams + @"\Logs\x.log", teams + @"\EBWebView\WV2Profile_tfw\Network\Cookies", teams + @"\EBWebView\WV2Profile_tfw\IndexedDB\x", teams + @"\EBWebView\Local State", h.Roaming + @"\discordptb\Local Storage\token", gx + @"\Login Data", gx + @"\_side_profiles\One\Login Data", gx + @"\_side_profiles\One\Network\Cookies", h.Low + @"\NVIDIA\other\x" };
+        foreach (string f in goes.Concat(stays)) file(f);
+        string[] added = { "Spotify", "Microsoft Teams", "Discord", "Opera", "shaders" };
+        Check(!item("Spotify").Clean && !item("Discord").Clean, "cache: Spotify and Discord are only cleaned when ticked by hand");
+        foreach (string id in added) clean(id, p => p == "DiscordPTB" || p == "Spotify" || p == "ms-teams");
+        Check(File.Exists(goes[0]) && File.Exists(goes[5]) && File.Exists(goes[8]) && !File.Exists(goes[10]), "cache: Spotify, Teams and the test versions of Discord are left alone while open");
+        foreach (string id in added) clean(id, nobody);
+        Check(!goes.Any(File.Exists), "cache: the new places are emptied: " + string.Join(", ", goes.Where(File.Exists)));
+        Check(stays.All(File.Exists), "cache: downloaded songs, logins and settings are still there: " + string.Join(", ", stays.Where(f => !File.Exists(f))));
+    }
+
+    /// Made-up drivers and installers; nothing of this PC is touched.
+    static void DriverTests()
+    {
+        string root = Path.Combine(dir, "drivers"), away = Path.Combine(dir, "driversaway"), infs = Path.Combine(root, "INF"), store = Path.Combine(root, "Store");
+        DateTime limit = DateTime.UtcNow.AddDays(-7), old = DateTime.UtcNow.AddDays(-20);
+        Directory.CreateDirectory(infs);
+        Action<int, string, string, string, string> inf = (n, cls, maker, date, ver) =>
+        {
+            File.WriteAllText(Path.Combine(infs, "oem" + n + ".inf"), "; made up\r\n[Version]\r\nSignature = \"$Windows NT$\"\r\nProvider    = %MAKER%\r\nClassGUID   = " + cls + "\r\nClass = Display\r\nDriverVer   = " + date + ", " + ver + " ; note\r\n[Manufacturer]\r\nDriverVer = 01/01/2099, 9.9.9.9\r\n[Strings]\r\nMAKER = \"" + maker + "\"\r\n", n % 2 == 0 ? System.Text.Encoding.Unicode : System.Text.Encoding.Default);
+            Directory.CreateDirectory(Path.Combine(store, "oem" + n)); File.WriteAllBytes(Path.Combine(store, "oem" + n, "x.dll"), new byte[1 << 20]);
+        };
+        string display = "{4D36E968-E325-11CE-BFC1-08002BE10318}", sound = "{4d36e96c-e325-11ce-bfc1-08002be10318}", amd = "Advanced Micro Devices, Inc.";
+        inf(1, display, "NVIDIA", "11/28/2026", "32.0.16.2147"); // in use
+        inf(2, display, "NVIDIA", "08/01/2026", "32.0.16.1062"); // old
+        inf(3, display, "NVIDIA", "12/20/2026", "32.0.16.3000"); // newer: maybe waiting, or the user went back on purpose
+        inf(4, display, amd, "06/25/2024", "32.0.11024.2");      // in use
+        inf(5, display, amd, "01/10/2024", "31.0.24002.92");     // old
+        inf(6, display, "Intel Corporation", "01/10/2020", "27.20.100.1"); // no Intel graphics in use to compare with
+        inf(7, sound, "NVIDIA", "01/10/2020", "1.0.0.1");        // not graphics
+        inf(8, display, "NVIDIA", "broken", "x");
+        File.WriteAllText(Path.Combine(infs, "nv_other.inf"), File.ReadAllText(Path.Combine(infs, "oem2.inf")));
+        List<string> removed = new List<string>();
+        Drivers.Place at = new Drivers.Place { Drive = root + "\\", Data = Path.Combine(root, "ProgramData"), Infs = infs, Used = () => new[] { "OEM1.inf", "oem4.inf" }, Store = p => Path.Combine(store, Path.GetFileNameWithoutExtension(p)), Remove = p => { if (p == "oem5.inf") throw new System.ComponentModel.Win32Exception(5); removed.Add(p); } };
+
+        string ota = Path.Combine(at.Data, @"NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts"), a = new string('a', 32), b = new string('b', 32), c = new string('c', 32), d = new string('d', 32);
+        Action<string, bool> file = (p, aged) =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(p)); File.WriteAllBytes(p, new byte[1 << 20]);
+            if (!aged) return;
+            File.SetCreationTimeUtc(p, old); File.SetLastWriteTimeUtc(p, old);
+            for (string up = Path.GetDirectoryName(p); up.Length > root.Length; up = Path.GetDirectoryName(up)) Directory.SetCreationTimeUtc(up, old);
+        };
+        string[] go = { ota + @"\grd\" + a + @"\621.47-desktop.exe", ota + @"\grd\post-processing\" + a + @"\Display.Driver\x.dll", ota + @"\crd\" + a + @"\610.62-studio.exe", at.Data + @"\NVIDIA Corporation\Downloader\" + new string('e', 32) + @"\610.62-desktop.exe", root + @"\NVIDIA\DisplayDriver\610.62\Win11\setup.exe", root + @"\AMD\WHQL-AMD-Software-Adrenalin-Edition-1\Packages\Drivers\Display\WT6A_INF\u1.inf" };
+        string[] stay = { ota + @"\grd\" + b + @"\630.10-desktop.exe", ota + @"\grd\post-processing\" + b + @"\Display.Driver\x.dll", ota + @"\nvapp\" + a + @"\NvidiaAppSetup.exe", root + @"\AMD\Chipset_Software\c.exe", root + @"\NVIDIA\DisplayDriver\630.10\setup.exe", root + @"\NVIDIA\mine.txt", at.Data + @"\NVIDIA Corporation\Downloader\latest\z.exe" };
+        foreach (string f in go.Concat(stay)) file(f, true);
+        File.Copy(Path.Combine(infs, "oem4.inf"), go[5], true); File.SetCreationTimeUtc(go[5], old); File.SetLastWriteTimeUtc(go[5], old);
+        File.SetAttributes(go[4], FileAttributes.ReadOnly);
+        string fresh = ota + @"\grd\" + c + @"\600.00-desktop.exe", linked = ota + @"\grd\" + d, precious = away + @"\precious.txt";
+        file(fresh, false);
+        Directory.CreateDirectory(away); File.WriteAllText(precious, "x");
+        Action<string> link = l => { using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c mklink /J \"" + l + "\" \"" + away + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })) p.WaitForExit(); };
+        link(linked);
+
+        Drivers.State s = Drivers.Look(at, limit);
+        Check(string.Join(", ", s.Old.Select(o => o.Name).OrderBy(o => o)) == "AMD 31.0.24002.92, NVIDIA 610.62", "drivers: old means unused and older than the one in use: " + string.Join(", ", s.Old.Select(o => o.Name)));
+        Check(s.Old.Sum(o => o.Bytes) == 2 << 20 && s.Files == ((long)go.Length - 1 << 20) + new FileInfo(go[5]).Length, "drivers: measures old drivers and used installers: " + (s.Files >> 20) + " MB");
+        Drivers.Clean(at, limit, true, false);
+        Check(go.All(f => !File.Exists(f)) && !Directory.Exists(Path.GetDirectoryName(go[0])) && removed.Count == 0, "drivers: used installers go, installed drivers are not touched");
+        Check(stay.All(File.Exists) && File.Exists(fresh) && File.Exists(precious), "drivers: waiting downloads, this week's files, chipset files and NVIDIA App's own update stay: " + string.Join(", ", stay.Where(f => !File.Exists(f))));
+        int code = 0;
+        try { Drivers.Clean(at, limit, false, true); } catch (System.ComponentModel.Win32Exception e) { code = e.NativeErrorCode; }
+        Check(removed.SequenceEqual(new[] { "oem2.inf" }) && code == 5, "drivers: one that Windows refuses is reported, and the others still go");
+        at.Used = () => new string[0]; removed.Clear();
+        Drivers.Clean(at, limit, true, true);
+        Check(removed.Count == 0 && stay.All(File.Exists), "drivers: without a driver in use nothing counts as old");
+
+        // A link that appears after the check, while the administrator's side is already deleting.
+        string trap = Path.Combine(root, "trap");
+        file(trap + @"\own.bin", true); link(trap + @"\out");
+        Check(File.Exists(trap + @"\out\precious.txt"), "drivers: the test link works");
+        Drivers.Empty(trap, trap);
+        Check(File.Exists(precious) && !Directory.Exists(trap), "drivers: a link is removed, and what it leads to stays");
+        Directory.Delete(linked);
+
+        Job sent = null;
+        new Engine(NewJournal()) { Elevate = j => { sent = j; return Engine.BitFinished; } }.CleanDrivers(true, false);
+        Check(sent.DriverFiles && !sent.OldDrivers && !sent.EmptyCache && !sent.RestorePoint && sent.Ids.Count == 0, "drivers: asks for nothing else");
+
+        DriverCases();
+
+        // This PC, looked at only.
+        Drivers.Place mine = Drivers.Place.Mine();
+        Console.WriteLine("      this PC: a graphics driver waits for a restart: " + mine.Waiting());
+        List<Drivers.Package> real = Drivers.Packages(mine);
+        Check(real.Any(p => p.Used), "drivers: finds the graphics driver in use on this PC: " + string.Join(", ", real.Select(p => p.Name + (p.Used ? " (in use)" : ""))));
+        Check(real.All(p => mine.Store(Path.Combine(mine.Infs, p.Inf)) != null), "drivers: finds where Windows keeps them");
+        s = Drivers.Look();
+        Console.WriteLine("      this PC: installers " + (s.Files >> 20) + " MB, old drivers " + s.Old.Count);
+    }
+
+    /// PCs with several graphics cards or a driver that is not finished, and installers that were never used. All made up.
+    static void DriverCases()
+    {
+        string root = Path.Combine(dir, "drivercases"), infs = Path.Combine(root, "INF"), nv = "NVIDIA", amd = "Advanced Micro Devices, Inc.", intel = "Intel Corporation";
+        Directory.CreateDirectory(infs);
+        DateTime old = DateTime.UtcNow.AddDays(-20), limit = DateTime.UtcNow.AddDays(-7);
+        Func<string, string, string, string> text = (maker, date, ver) => "[Version]\r\nProvider=%P%\r\nClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}\r\nDriverVer=" + date + "," + ver + "\r\n[Strings]\r\nP=\"" + maker + "\"\r\n";
+        string[] used = new string[0];
+        List<string> removed = new List<string>();
+        bool waiting = false;
+        Drivers.Place at = new Drivers.Place { Drive = root + "\\", Data = Path.Combine(root, "ProgramData"), Infs = infs, Used = () => used, Store = p => null, Remove = p => removed.Add(p), Waiting = () => waiting };
+        // Each driver is "maker|date|version", with a * when a card uses it. Returns the versions that count as old.
+        Func<string[], string> oldOnes = list =>
+        {
+            foreach (string f in Directory.GetFiles(infs)) File.Delete(f);
+            for (int i = 0; i < list.Length; i++) { string[] d = list[i].TrimEnd('*').Split('|'); File.WriteAllText(Path.Combine(infs, "oem" + i + ".inf"), text(d[0], d[1], d[2])); }
+            used = Enumerable.Range(0, list.Length).Where(i => list[i].EndsWith("*")).Select(i => "oem" + i + ".inf").ToArray();
+            return string.Join(" ", Drivers.Look(at, limit).Old.Select(o => o.Version.ToString()).OrderBy(o => o));
+        };
+        Check(oldOnes(new[] { nv + "|11/28/2026|32.0.16.2147*", intel + "|01/10/2024|31.0.101.5085*", nv + "|08/01/2026|32.0.16.1062", intel + "|01/10/2023|31.0.101.4091" }) == "31.0.101.4091 32.0.16.1062", "drivers: a laptop with two graphics chips compares each maker with itself");
+        Check(oldOnes(new[] { amd + "|06/25/2026|32.0.21043.1000*", amd + "|06/25/2024|31.0.21024.2*", amd + "|03/01/2025|32.0.12000.5", amd + "|01/10/2023|31.0.12000.5" }) == "31.0.12000.5", "drivers: with two AMD chips, a driver between the two in use stays");
+        Check(oldOnes(new[] { nv + "|08/01/2026|32.0.16.1062*", nv + "|11/28/2026|32.0.16.2147" }) == "", "drivers: after going back on purpose, the newer driver stays");
+        Check(oldOnes(new[] { nv + "|01/01/2024|32.0.16.1062*", nv + "|08/01/2026|31.0.15.5222" }) == "", "drivers: a lower number with a newer date is not old");
+        Check(oldOnes(new[] { "Virtual Screens Ltd|11/28/2026|2.0.0.0*", "Virtual Screens Ltd|01/10/2020|1.0.0.0" }) == "", "drivers: virtual screens and other makers' drivers are left alone");
+
+        // NVIDIA's own number, over the years.
+        foreach (string pair in new[] { "9.18.13.4788=347.88", "27.21.14.5671=456.71", "30.0.14.7212=472.12", "31.0.15.5222=552.22", "32.0.15.6094=560.94", "32.0.16.8=600.08", "32.0.16.2147=621.47", "32.0.17.0=700.00" })
+            Check(new Drivers.Package { Provider = nv, Version = new Version(pair.Split('=')[0]) }.Name == "NVIDIA " + pair.Split('=')[1], "drivers: NVIDIA's number for " + pair);
+
+        // Installers that were unpacked but never used, or that do not tell what they are.
+        oldOnes(new[] { amd + "|06/25/2024|32.0.11024.2*", nv + "|11/28/2026|32.0.16.2147*", nv + "|08/01/2026|32.0.16.1062" });
+        Action<string, string> file = (p, content) =>
+        {
+            p = Path.Combine(root, p);
+            Directory.CreateDirectory(Path.GetDirectoryName(p)); File.WriteAllText(p, content);
+            File.SetCreationTimeUtc(p, old); File.SetLastWriteTimeUtc(p, old);
+            for (string up = Path.GetDirectoryName(p); up.Length > root.Length; up = Path.GetDirectoryName(up)) Directory.SetCreationTimeUtc(up, old);
+        };
+        string display = @"\Packages\Drivers\Display\WT6A_INF\", grd = @"ProgramData\NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts\grd\post-processing\", e = new string('e', 32), f0 = new string('f', 32), n0 = new string('0', 32);
+        string[] go = { @"AMD\AMD-Software-Installer" + display + "u1.inf", grd + e + @"\Display.Driver\nv_dispi.inf" };
+        string[] stay = { @"AMD\WHQL-AMD-Software-Adrenalin-Edition-26.1.1" + display + "u2.inf", @"AMD\AMD-Software-Unknown\setup.exe", grd + f0 + @"\Display.Driver\nv_dispi.inf", @"ProgramData\NVIDIA Corporation\Downloader\" + n0 + @"\setup.exe" };
+        file(go[0], text(amd, "06/25/2024", "32.0.11024.2")); file(go[1], text(nv, "08/01/2026", "32.0.16.1062"));
+        file(stay[0], text(amd, "06/25/2026", "32.0.21043.1000")); file(stay[1], "x"); file(stay[2], text(nv, "12/20/2026", "32.0.16.3010")); file(stay[3], "x");
+
+        waiting = true;
+        Drivers.State s = Drivers.Look(at, limit);
+        int code = 0;
+        try { Drivers.Clean(at, limit, true, true); } catch (System.ComponentModel.Win32Exception x) { code = x.NativeErrorCode; }
+        Check(s.Restart && s.Files == 0 && s.Old.Count == 0 && code == 3010 && removed.Count == 0 && go.All(f => File.Exists(Path.Combine(root, f))), "drivers: nothing goes while a driver waits for a restart");
+        waiting = false;
+        Drivers.Clean(at, limit, true, true);
+        Check(go.All(f => !File.Exists(Path.Combine(root, f))) && removed.SequenceEqual(new[] { "oem2.inf" }), "drivers: installers of an installed or older version go, judged by the driver inside");
+        Check(stay.All(f => File.Exists(Path.Combine(root, f))), "drivers: installers that were never used, or do not tell their version, stay: " + string.Join(", ", stay.Where(f => !File.Exists(Path.Combine(root, f)))));
+
+        Check(Engine.WindowsError(new System.ComponentModel.Win32Exception(unchecked((int)0xE000023D))) == 573 && Drivers.Why(573).Contains("still uses") && Drivers.Why(3010).Contains("restart") && Drivers.Why(5) == "Windows error 5", "drivers: Windows' refusals are explained in words");
+    }
+
     /// The real scan, looked at only.
+    static List<Check> Judged(Action<SetupCheck.Facts> change)
+    {
+        SetupCheck.Facts f = new SetupCheck.Facts { SecureBoot = true, Tpm2 = true, Troubles = new List<SetupCheck.Trouble>(), BadDrives = new List<string>(), FreeGb = 200, UpDays = 1.5 };
+        f.Cards.AddRange(new[] { "NVIDIA GeForce RTX 4070", "AMD Radeon(TM) Graphics" });
+        f.Screens.Add("NVIDIA GeForce RTX 4070");
+        f.Sticks.AddRange(new[] { 16, 16 });
+        change(f);
+        return SetupCheck.Judge(f);
+    }
+
+    static void SetupCheckTests()
+    {
+        List<Check> good = Judged(f => { });
+        Check(good.Count == 6 && good.All(c => c.Fine && !c.Attention), "PC check: a good PC has nothing to look at: " + string.Join(", ", good.Where(c => !c.Fine).Select(c => c.Id)));
+        // Only this one, listed first.
+        Func<string, Action<SetupCheck.Facts>, Check> only = (id, change) => { List<Check> l = Judged(change); return l.Count(c => !c.Fine) == 1 && l[0].Id == id ? l[0] : null; };
+        Check c1 = only("check-secure-boot", f => f.SecureBoot = false), c2 = only("check-secure-boot", f => f.Tpm2 = false);
+        Check(c1 != null && c1.Fact == "Secure Boot off, TPM 2.0 on" && c2 != null && c2.Fact == "Secure Boot on, TPM 2.0 off", "PC check: Secure Boot and TPM");
+        Check m = only("check-monitor", f => { f.Screens.Clear(); f.Screens.AddRange(new[] { "NVIDIA GeForce RTX 4070", "AMD Radeon(TM) Graphics", "Parsec Virtual Display Adapter" }); });
+        Check(m != null && m.Fact.EndsWith("1 of 2"), "PC check: a monitor on the motherboard is seen, virtual ones are not counted");
+        Func<Action<SetupCheck.Facts>, string, bool> gone = (change, id) => Judged(change).All(c => c.Id != id);
+        Check(gone(f => { f.Laptop = true; f.Screens[0] = "AMD Radeon(TM) Graphics"; }, "check-monitor") && gone(f => f.Cards.RemoveAt(1), "check-monitor") && gone(f => f.Screens.Clear(), "check-monitor"), "PC check: nothing about cables on laptops, with one kind of graphics, or without a screen");
+        Check(only("check-memory", f => f.Sticks.RemoveAt(0)) != null && gone(f => f.Sticks.Clear(), "check-memory"), "PC check: a single memory stick");
+
+        DateTime t = new DateTime(2026, 5, 1, 20, 0, 0);
+        SetupCheck.Trouble blue = SetupCheck.Of(41, t, new object[] { 0xCEu, 1UL }), off = SetupCheck.Of(41, t, new object[] { 0u, 0UL }), gpu = SetupCheck.Of(153, t, new object[] { @"\Device\Video3", "Reset TDR occurred on GPUID:100" });
+        Check(blue.Kind == SetupCheck.Kind.BlueScreen && blue.Code == 0xCE && off.Kind == SetupCheck.Kind.PowerLoss && gpu.Kind == SetupCheck.Kind.Graphics && SetupCheck.Of(4101, t, new object[0]).Kind == SetupCheck.Kind.Graphics && SetupCheck.Of(153, t, new object[] { "Error occurred on GPUID: 100" }) == null, "PC check: Windows' crash records are told apart");
+        Func<int, SetupCheck.Trouble> hang = s => new SetupCheck.Trouble { Kind = SetupCheck.Kind.Graphics, When = t.AddSeconds(s) };
+        Check(SetupCheck.Together(new[] { hang(600), hang(0), hang(20), off }).Count == 3, "PC check: several records of one graphics hang count once");
+        Check crash = only("check-crashes", f => f.Troubles.AddRange(new[] { blue, off }));
+        Check(crash != null && crash.Fact == "last 30 days: blue screens: 1 (0xCE), sudden shutdowns: 1", "PC check: blue screens with their code");
+        Check(Judged(f => f.Troubles.Add(off)).All(c => c.Fine) && only("check-crashes", f => f.Troubles.AddRange(new[] { off, off })) != null && only("check-crashes", f => f.Troubles.Add(gpu)) != null && gone(f => f.Troubles = null, "check-crashes"), "PC check: one power cut is no alarm, two are");
+
+        Check bad = only("check-drives", f => f.BadDrives.Add("Old Disk"));
+        Check(bad != null && bad.Text.ToString().Contains("Old Disk") && only("check-drives", f => f.FreeGb = 19.9) != null && SetupCheck.Broken(1) && SetupCheck.Broken(2) && !SetupCheck.Broken(0) && !SetupCheck.Broken(5), "PC check: worn drives and little space");
+        Check(gone(f => { f.FreeGb = null; f.BadDrives = null; }, "check-drives") && !Judged(f => f.BadDrives = null).Single(c => c.Id == "check-drives").Text.ToString().Contains("no problem"), "PC check: never calls a drive healthy without knowing");
+        Check(only("check-restart", f => f.UpDays = 14.2) != null, "PC check: two weeks without a restart");
+        Check(SetupCheck.Judge(new SetupCheck.Facts()).Count == 0, "PC check: what cannot be read is left out");
+
+        Scan s1 = new Scan { Checks = Judged(f => f.SecureBoot = false) };
+        string report = Report.Of(s1, new List<History.Entry>());
+        Check(report.Contains("[!] check-secure-boot: Secure Boot off, TPM 2.0 on") && report.Contains("[ok] check-memory: 16 + 16 GB"), "report: has the PC check");
+    }
+
+    static async Task SetupPageTests(string shots)
+    {
+        List<Check> checks = Judged(f => { f.SecureBoot = false; f.Sticks.RemoveAt(0); });
+        Engine e = new Engine(NewJournal());
+        Txt.Italian = false;
+        MainWindow m = new MainWindow(e, () => new Scan { Checks = checks });
+        m.Window.ShowActivated = false; m.Window.ShowInTaskbar = false; m.Window.WindowStartupLocation = WindowStartupLocation.Manual; m.Window.Left = -5000; m.Window.Top = 0;
+        string went = null; m.OpenPage = p => went = p;
+        m.Window.Show();
+        await m.Refresh();
+        Open(m, "check");
+        ContentControl page = (ContentControl)m.Window.FindName("Page");
+        Check(Words(page).Any(w => w.StartsWith("Worth a look: 2.")) && Words(page).Contains("Secure Boot is off") && Words((DependencyObject)m.Window.FindName("Nav")).Contains("2"), "window: PC check counts what needs a look");
+        Click(All<Button>(page).First(b => (string)b.Tag == "more"));
+        m.Window.UpdateLayout();
+        Click(All<Button>(page).Single(b => (string)b.Tag == "source"));
+        Check(went != null && went.StartsWith("https://support.activision.com/"), "window: PC check opens its source");
+        Shot(m.Window, Path.Combine(shots, "check-attention.png"), 1100);
+        Check(!((Button)m.Window.FindName("Apply")).IsVisible, "layout: no Apply button on PC check");
+        ((TextBox)m.Window.FindName("Search")).Text = "tpm";
+        m.Window.UpdateLayout();
+        Check(Words(page).Contains("Secure Boot and TPM 2.0"), "window: the search finds the PC check");
+        checks = Judged(f => { });
+        await m.Refresh();
+        Open(m, "check");
+        Check(Words(page).Any(w => w.StartsWith("Nothing needs your attention.")), "window: PC check says when all is well");
+        m.Window.Close();
+    }
+
     static async Task Shots(string shots, bool it)
     {
         Journal real = NewJournal();
@@ -1022,9 +1939,26 @@ static class Tests
         ((TextBox)r.Window.FindName("Search")).Text = "mouse";
         Shot(r.Window, name + "-search.png", 840);
         if (it) { Open(r, "Privacy"); foreach (Button b in All<Button>(page).Where(b => (string)b.Tag == "more").Skip(3).Take(2).ToList()) Click(b); Shot(r.Window, name + "-privacy.png", 1500); }
+        // The real memory and apps of this PC, looked at only.
+        r.CloseApps = (a, b) => { throw new InvalidOperationException("tests close nothing"); };
+        r.CleanCache = (a, b) => { throw new InvalidOperationException("tests delete nothing"); };
+        r.EmptyMemory = () => Engine.Cancelled;
+        r.CleanDrivers = (a, b) => Engine.Cancelled;
+        Open(r, "cache");
+        await Until(() => All<Button>(page).Any(b => (string)b.Tag == "sweep"));
+        await Until(() => !Words(page).Contains(Txt.T("Measuring...", "Misurazione...")));
+        Shot(r.Window, name + "-cache.png", 1250);
+        Check(Words(page).Any(w => w.EndsWith(" MB") || w.EndsWith(" GB")), "window: cache cleaner measures this PC");
+        Open(r, "ram");
+        await Until(() => All<Button>(page).Any(b => (string)b.Tag == "clean"));
+        Shot(r.Window, name + "-ram.png", 1100);
+        Check(Words(page).Any(w => w.Contains(" GB")), "window: RAM cleaner reads this PC");
+        Open(r, "check");
+        Shot(r.Window, name + "-check.png", 1000);
         Open(r, "profiles");
         Click(All<Button>(page).Single(b => (string)b.Tag == "titus"));
         Shot(r.Window, name + "-titus.png", 840);
+        Check(((FrameworkElement)r.Window.FindName("Footer")).ActualHeight > 100, "window: the bar is whole again after coming from a tool");
         Open(r, "profiles");
         Shot(r.Window, name + "-profiles.png", 840);
         r.Window.Close();
@@ -1040,12 +1974,14 @@ static class Tests
         try
         {
             Txt.Italian = false;
-            if (part == "engine") { EngineTests(); FailureTests(); UnpluggedTests(); PlanTests(); NewTweakTests(); ToolTests(); TokenTests(); StartupTests(); PointTests(); GameTests(); OtherPcTests(); OneDriveTests(); }
+            if (part == "engine") { EngineTests(); FailureTests(); UnpluggedTests(); PlanTests(); PowerModeTests(); NewTweakTests(); ToolTests(); TokenTests(); StartupTests(); PointTests(); GameTests(); TaskTests(); LauncherTests(); OtherPcTests(); SetupCheckTests(); OneDriveTests(); MisuseTests(); }
             else if (part == "scan") RealScan();
+            else if (part == "ram") RamTests();
+            else if (part == "cache") { CacheTests(); CacheSafetyTests(); DriverTests(); }
             else
             {
                 Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                app.Startup += async (s, e) => { try { if (part == "window") await ButtonTests(args[0]); else await Shots(args[0], part == "shots-it"); } catch (Exception x) { Check(false, x.ToString()); } app.Shutdown(); };
+                app.Startup += async (s, e) => { try { if (part == "window") { await ButtonTests(args[0]); await SetupPageTests(args[0]); await LayoutTests(args[0]); } else await Shots(args[0], part == "shots-it"); } catch (Exception x) { Check(false, x.ToString()); } app.Shutdown(); };
                 app.Run();
             }
         }
@@ -1055,16 +1991,39 @@ static class Tests
     }
 }
 
+/// A stand-in for somebody's app: closes normally, only hides, or asks something first.
+static class Helper
+{
+    public static int Run(string kind)
+    {
+        if (kind == "links") return (File.Exists(@"link\x.txt") ? 1 : 0) + (Program.TrustedLinksOnly() && !File.Exists(@"link\x.txt") ? 2 : 0) + (File.Exists(@"own\x.txt") ? 4 : 0);
+        // Never left behind, whatever happens to the test.
+        System.Threading.Timer end = new System.Threading.Timer(x => Environment.Exit(3), null, 40000, 0);
+        Application app = new Application { ShutdownMode = kind == "hides" ? ShutdownMode.OnExplicitShutdown : ShutdownMode.OnLastWindowClose };
+        Window w = new Window { Title = "PCO test " + kind, Width = 200, Height = 100, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000, Top = 0, ShowActivated = false };
+        w.Closing += (s, e) => { if (kind == "asks") e.Cancel = true; };
+        // Windows then gives it a hidden owner, as many old programs have.
+        if (kind == "owned") w.ShowInTaskbar = false;
+        if (kind == "returns") app.Exit += (s, e) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "helper normal") { UseShellExecute = false });
+        if (kind == "family") System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "helper hidden") { UseShellExecute = false });
+        if (kind == "hidden") app.ShutdownMode = ShutdownMode.OnExplicitShutdown; else w.Show();
+        app.Run();
+        GC.KeepAlive(end);
+        return 0;
+    }
+}
+
 /// Mentions nothing else before the protection is on, like the start of the app itself.
 class TestStart
 {
     [STAThread]
     static int Main(string[] args)
     {
-        // A test must never do administrator work, not even when a prompt was approved by mistake.
-        if (args.Length > 0 && args[0] == "--elevated") return 1;
         // The build puts unusable copies of Windows libraries next to this program: loading one would break the tests.
         if (args.Length < 3) Program.SystemLibrariesOnly();
+        if (args.Length == 2 && args[0] == "helper") return Helper.Run(args[1]);
+        // A test must never do administrator work, not even when a prompt was approved by mistake.
+        if (args.Length > 0 && args[0] == "--elevated") return 1;
         return Go(args);
     }
 

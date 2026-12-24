@@ -52,6 +52,8 @@ namespace PCOptimizer
         }
         /// What kind of plan it is: 1 = made for performance. A balanced plan from a PC maker is none.
         static readonly PowerSettingTweak Kind = new PowerSettingTweak { Sub = new Guid("fea3413e-7e05-4911-9a71-700331f1c294"), Setting = new Guid("245d8541-3943-4422-b025-13a784f679b7") };
+        /// Windows' Balanced plan, or one made from it.
+        public static bool IsBalanced(Guid plan) { uint kind; return plan == Balanced || Kind.TryRead(plan, out kind) && kind == 2; }
         // Any other plan (Ultimate, or one made by the user) is a deliberate choice: never replace it.
         public override bool IsOn() { Guid g = InUse(); uint kind; return g == Plan || g != Balanced && g != Saver && g != High && Kind.TryRead(g, out kind) && kind == 1; }
         public override string Current() { return Txt.T("Plan in use: ", "Piano in uso: ") + Show(InUse().ToString()); }

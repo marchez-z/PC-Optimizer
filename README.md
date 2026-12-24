@@ -1,8 +1,8 @@
-# PC Optimizer (0.20, test version)
+# PC Optimizer (0.22, test version)
 
 Scans a Windows 11 PC, shows which gaming settings can be improved, and applies the level you choose with one button. English and Italian.
 
-**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.20/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.20/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
+**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.22/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.22/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
 
 ## Use it
 
@@ -16,9 +16,9 @@ Some Windows 11 PCs have Smart App Control on. It blocks every app that Microsof
 
 ## What has been tested
 
-This is a test version. Besides about 240 automatic tests, version 0.20 runs on two real Windows 11 PCs, and restore points work on both. Turning on System Protection where it was off, the new classic right-click menu, and removing OneDrive and undoing it were also tested on a real PC and work.
+This is a test version. Besides more than 450 automatic tests, version 0.20 runs on two real Windows 11 PCs, and restore points work on both. Turning on System Protection where it was off, the new classic right-click menu, and removing OneDrive and undoing it were also tested on a real PC and work.
 
-**Not tried on a real PC yet:** laptops, PCs with only AMD or Intel graphics, games from Epic, GOG, Blizzard, EA, Rockstar and Ubisoft, and changing the power plan, the refresh rate or the NVIDIA settings. If something does not work, use **History > Copy report** and open an [issue](https://github.com/marchez-z/PC-Optimizer/issues).
+**Not tried on a real PC yet:** closing and reopening real apps with the RAM cleaner, the cache cleaner on real caches, deleting graphics driver leftovers, emptying the memory cache (all of these only in automatic tests so far), laptops and their power mode setting, PCs with only AMD or Intel graphics, games from Epic, GOG, Blizzard, EA, Rockstar, Ubisoft and Xbox, and changing the power plan, the refresh rate or the NVIDIA settings. If something does not work, use **History > Copy report** and open an [issue](https://github.com/marchez-z/PC-Optimizer/issues).
 
 ## Levels
 
@@ -32,8 +32,11 @@ Some things are never part of a level and are only changed if you tick them: Fas
 ## Tools
 
 - **More**, under every setting, explains what it does, what to expect, its downside, and what tests and forum users report. A link opens the source in the browser.
-- **Search** (Ctrl+F) finds a setting in any section.
+- **Search** (Ctrl+F) finds settings and tools.
+- **PC check** looks for what no setting can fix: Secure Boot and TPM for anti-cheats, a monitor plugged into the motherboard, a single memory stick, recent crashes, worn or full drives, and a long time without a restart. It only reads. **Copy report** includes it.
 - **History** lists the last 30 times you applied or undid something, and the reason if it failed. **Copy report** puts the PC's parts, settings and recent history on the clipboard for a chat. It leaves out names, games and startup apps.
+- **RAM cleaner** closes the apps you do not need before a game, with one press, and can open them again afterwards. You see the list first. Well-known apps such as browsers and Spotify are ticked, everything else only if you tick it, and your choice is remembered. Apps are asked to close normally: one that asks something, such as saving a file, stays open. Well-known apps that only hide are then ended, except browsers, which are left alone, and Steam and Telegram, which are told to quit. With several Chrome, Edge or Brave windows open, only one comes back; the others are in the browser's history. Games, anti-cheat, antivirus, drivers and Windows are never closed, and launchers stay open while a game is running. It never pushes running programs out of memory, because they then have to load it all again. With plenty of free memory it hardly changes the FPS, and says so. A separate button empties Windows' memory cache, after asking for administrator permission. That rarely helps: Windows gives this memory to games by itself.
+- **Cache cleaner** frees disk space with one press: the web caches of browsers, Steam, Epic Games and Microsoft Teams, temporary files and crash reports older than a week, and, only if you tick them, Discord and Spotify. It does not raise FPS. Apps that are open are skipped, links are never followed, and passwords, logins, history, downloads and saved games are never touched. A separate button, after asking for administrator permission, deletes **graphics driver leftovers**: used NVIDIA and AMD installers and, only if you tick them, older driver versions. The driver in use always stays, but without the older ones Windows cannot roll back to them. Nothing is deleted while a graphics driver waits for a restart, and installers that were never used, or whose version cannot be read, stay. Deleted files cannot be put back, but apps make them again. **Reset shaders** is separate and asks first: it can fix stutter or glitches after a driver or game update, but games then build their shaders again and may stutter more at first.
 - **Restore points** lists Windows' restore points after asking for permission, marks the ones made by this app, and opens System Restore. It can delete the ones you tick, after a confirmation; it never deletes any by itself. Windows normally creates at most one restore point a day; the app lifts that limit only while it creates one, then puts it back.
 - **Profiles** saves the active and ticked settings to a file for a friend. Loading one replaces your ticks; nothing changes until **Apply**. **Chris Titus' recommendations** ticks what the app covers of the Standard preset in his [WinUtil](https://github.com/ChrisTitusTech/winutil).
 - **Reapply** appears on the Home page when Windows or another program changed a setting back.
@@ -47,12 +50,12 @@ The app keeps its files in `%LOCALAPPDATA%\PCOptimizer`: `undo`, `history.txt`, 
 
 - **FPS and smoothness:** refresh rate, Game Mode, background recording, windowed games, variable refresh rate, GPU scheduling, NVIDIA maximum performance
 - **Input lag:** mouse acceleration, Sticky Keys popup, controller button, NVIDIA one-frame queue
-- **Power:** the PC Optimizer power plan (Windows' High performance, plus: drives never sleep, timers cannot wake the PC; screen and sleep times stay as they were), USB, PCI Express, power throttling
+- **Power:** the PC Optimizer power plan (Windows' High performance, plus: drives never sleep, timers cannot wake the PC; screen and sleep times stay as they were), USB, PCI Express, power throttling, Windows' best performance mode for laptops while plugged in
 - **Network and ping:** update sharing, Wi-Fi and wired power saving
 - **Lighter Windows:** End task, widgets, Edge in the background (only shown when Edge is installed), uninstalling OneDrive, transparency, animations, Fast Startup, folder discovery, classic right-click menu, motherboard programs (WPBT)
 - **Privacy and ads:** suggested apps, tips and offers, advertising ID, web results, diagnostic data, telemetry service, activity history, app tracking, typing and voice data, feedback requests, location, AI in Notepad and Recall
-- **Games:** which ones always use the faster graphics card, only on PCs with two graphics cards. Finds games from Steam, Epic, GOG, Riot, Battlestate, Blizzard, EA, Rockstar and Ubisoft, and any other game Windows has seen running
-- **Startup apps:** classic programs and Microsoft Store apps, including the ones already off; antivirus, anti-cheat, hardware and cloud programs carry a warning
+- **Games:** which ones always use the faster graphics card, only on PCs with two graphics cards. Finds games from Steam, Epic (old and new launcher), GOG, Riot, Battlestate, Blizzard, EA, Rockstar and Ubisoft, and any other game Windows has seen running. Xbox and Game Pass games are set on Windows' own page
+- **Startup apps:** classic programs and Microsoft Store apps, including the ones already off; antivirus, anti-cheat, hardware and cloud programs carry a warning. Programs started by Task Scheduler at sign-in are shown, but not changed
 - **Do it yourself:** RAM speed, in-game latency, mouse polling, Resizable BAR, widgets, disk clean-up, Memory Integrity
 
 Update sharing, widgets, Edge, web results, diagnostic data, activity history and the AI setting use Windows policies. Windows or Edge may then say "managed by your organization". That is expected, and undo removes it.
@@ -79,7 +82,7 @@ The only setting that uninstalls something, and never part of a level. It runs M
 
 - Telling Defender never to send samples, and turning off error reports: less protection, and crashes are harder to solve.
 - Turning off SharedAccess (mobile hotspot) and other small services: they normally only run when needed.
-- Automatic clean-up, removing Copilot or other apps: these cannot be undone.
+- Clean-up that runs by itself or removes the way back from old updates, and removing Copilot or other apps: these cannot be undone.
 - "ConsumerFeatures": Microsoft does not support that policy on Windows Pro. "No suggested apps and ads" does the job.
 - The old Start menu layout: his own tool says it no longer works on newer Windows versions.
 - Hiding Microsoft Store search results: his guide says it may affect other Store functions.
@@ -88,6 +91,8 @@ The only setting that uninstalls something, and never part of a level. It runs M
 
 - The elevated part only accepts the names of settings it knows. It refuses undo folders on other computers and undo values of an unexpected type or size.
 - Only Windows' own libraries are loaded, never files lying next to the app. The tests run with fake libraries beside the program to prove it.
+- When it works as administrator, the app follows no folder links made without administrator permission (Windows' RedirectionGuard). Opened with "Run as administrator", it does not remove OneDrive.
+- An old temporary folder is left whole if any file in it is in use.
 - Undo data is kept whenever a setting may have changed, even if the elevated part is killed or crashes. If a monitor is unplugged meanwhile, undo names it with its original refresh rate.
 - Undoing the power plan switches back to the earlier plan, unless you chose another one meanwhile, and deletes the one the app made. A plan the user chose, such as Ultimate Performance, is never replaced.
 - A value the app could not put back later is never replaced.

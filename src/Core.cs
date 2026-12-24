@@ -304,7 +304,7 @@ namespace PCOptimizer
     /// Work handed to the elevated copy of the program. It names tweaks; it never carries registry paths.
     public class Job
     {
-        public bool Undo, RestorePoint, TurnOnProtection, ListPoints;
+        public bool Undo, RestorePoint, TurnOnProtection, ListPoints, EmptyCache, DriverFiles, OldDrivers;
         public string JournalDir, Sid, Signal;
         public List<string> Ids, DeletePoints;
         /// Told when permission was given, and after each finished step. Not part of what is handed over.
@@ -320,6 +320,12 @@ namespace PCOptimizer
         /// What is being done now, how many steps are finished, and how many there are.
         public Action<string, int, int> Progress = (text, done, total) => { };
         public Engine(Journal j) { Journal = j; }
+
+        /// Empties Windows' memory cache, after asking for permission. Returns the flags, or Cancelled.
+        public int EmptyCache() { return Elevate(new Job { EmptyCache = true, Ids = new List<string>(), JournalDir = Journal.Dir }); }
+
+        /// Deletes used driver installers and older graphics drivers, after asking for permission. Returns the flags, or Cancelled.
+        public int CleanDrivers(bool files, bool old) { return Elevate(new Job { DriverFiles = files, OldDrivers = old, Ids = new List<string>(), JournalDir = Journal.Dir }); }
 
         /// Counts the steps of one run. The administrator part comes first, then the rest.
         class Steps
@@ -574,12 +580,13 @@ namespace PCOptimizer
             // Only this PC's own disks: a network address would send this account's sign-in to somebody else.
             if (!LocalFolder(job.JournalDir)) return BitTweakFailed;
             RegValue.UserSid = job.Sid;
+            if (job.EmptyCache || job.DriverFiles || job.OldDrivers) return Execute(job, null);
             if (job.ListPoints) return RestorePoints.Send(job.Signal, job.DeletePoints);
             Semaphore finished = null;
             // Only for showing progress: without it the work goes on all the same.
             if (System.Text.RegularExpressions.Regex.IsMatch(job.Signal ?? "", @"^Local\\PCOptimizer-[0-9a-f]{32}$")) try { finished = Semaphore.OpenExisting(job.Signal); } catch (Exception) { }
             if (finished != null) job.Step = () => { try { finished.Release(); } catch (Exception) { } };
-            return Execute(job, Catalogue.Build());
+            return Execute(job, Catalogue.Build(true));
         }
 
         static bool LocalFolder(string path)
@@ -600,6 +607,11 @@ namespace PCOptimizer
         public static int Execute(Job job, List<Tweak> known)
         {
             int flags = BitFinished;
+            if (job.EmptyCache || job.DriverFiles || job.OldDrivers)
+            {
+                try { if (job.EmptyCache) Ram.EmptyCache(); else Drivers.Clean(job.DriverFiles, job.OldDrivers); } catch (Exception e) { flags |= BitTweakFailed | WindowsError(e) << 8; }
+                return flags;
+            }
             if (job.RestorePoint)
             {
                 flags |= CreateRestorePoint(job.TurnOnProtection);

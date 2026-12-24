@@ -8,6 +8,9 @@
     <Style x:Key="Icon" TargetType="TextBlock"><Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/><Setter Property="FontSize" Value="17"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
     <Style x:Key="Focus"><Setter Property="Control.Template"><Setter.Value><ControlTemplate>
       <Rectangle Margin="-3" RadiusX="10" RadiusY="10" Stroke="#E9D5FF" StrokeThickness="2"/></ControlTemplate></Setter.Value></Setter></Style>
+    <!-- The menu scrolls and would cut off a frame drawn around its entries. -->
+    <Style x:Key="FocusInside"><Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+      <Rectangle Margin="1" RadiusX="8" RadiusY="8" Stroke="#E9D5FF" StrokeThickness="2"/></ControlTemplate></Setter.Value></Setter></Style>
 
     <Style TargetType="Button">
       <Setter Property="Foreground" Value="#F2EDFB"/><Setter Property="Background" Value="#1D172B"/><Setter Property="BorderBrush" Value="#3A2D57"/>
@@ -43,11 +46,11 @@
     </Style>
 
     <Style x:Key="Nav" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="#B9B0CB"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,0,2"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Foreground" Value="#B9B0CB"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,0,2"/><Setter Property="Padding" Value="10,9"/><Setter Property="FocusVisualStyle" Value="{StaticResource FocusInside}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
         <Border x:Name="b" Background="Transparent" CornerRadius="8"><DockPanel>
           <Border x:Name="bar" DockPanel.Dock="Left" Width="3" Height="18" CornerRadius="2" Background="Transparent"/>
-          <ContentPresenter Margin="10,9,10,9"/></DockPanel></Border>
+          <ContentPresenter Margin="{TemplateBinding Padding}"/></DockPanel></Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#171122"/></Trigger>
           <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#22153A"/><Setter TargetName="bar" Property="Background" Value="#C061FF"/><Setter Property="Foreground" Value="White"/></Trigger>
@@ -92,10 +95,18 @@
     </Style>
 
     <Style TargetType="ToolTip"><Setter Property="Background" Value="#1D172B"/><Setter Property="Foreground" Value="#F2EDFB"/><Setter Property="BorderBrush" Value="#3A2D57"/><Setter Property="MaxWidth" Value="380"/></Style>
-    <Style TargetType="ScrollBar"><Setter Property="Width" Value="12"/><Setter Property="Background" Value="Transparent"/>
+    <!-- A press above or below the bar scrolls by one page. -->
+    <Style x:Key="Paging" TargetType="RepeatButton"><Setter Property="Focusable" Value="False"/><Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value></Setter></Style>
+    <Style TargetType="ScrollBar"><Setter Property="Width" Value="14"/><Setter Property="MinWidth" Value="14"/><Setter Property="Background" Value="Transparent"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
-        <Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
-          <Border Background="#4A3A6B" CornerRadius="4" Margin="3,0"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
+        <Track x:Name="PART_Track" IsDirectionReversed="True">
+          <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource Paging}" Command="ScrollBar.PageUpCommand"/></Track.DecreaseRepeatButton>
+          <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource Paging}" Command="ScrollBar.PageDownCommand"/></Track.IncreaseRepeatButton>
+          <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+            <Border Background="Transparent"><Border x:Name="t" Background="#6B5796" CornerRadius="4" Margin="3,0"/></Border>
+            <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="t" Property="Background" Value="#A855F7"/></Trigger></ControlTemplate.Triggers>
+          </ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
       </ControlTemplate></Setter.Value></Setter></Style>
   </Window.Resources>
 
@@ -118,24 +129,26 @@
           <DockPanel><Button x:Name="Language" DockPanel.Dock="Right" Margin="8,0,0,0"/><Button x:Name="Rescan"/></DockPanel>
           <TextBlock x:Name="Version" Foreground="#9A90AF" FontSize="12" HorizontalAlignment="Center" Margin="0,12,0,0"/>
           <Button x:Name="Licence" Style="{StaticResource Link}" FontSize="12" HorizontalAlignment="Center" Margin="0,4,0,0"/></StackPanel>
-        <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.TabIndex="2"><StackPanel x:Name="Nav"/></ScrollViewer>
+        <!-- The scroll bar has its place in the margin, so nothing becomes narrower when it appears. -->
+        <ScrollViewer x:Name="NavScroll" Margin="0,0,-14,0" VerticalScrollBarVisibility="Auto" Focusable="False" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.TabIndex="2"><StackPanel x:Name="Nav" Width="219" HorizontalAlignment="Left"/></ScrollViewer>
       </DockPanel>
     </Border>
-    <Border DockPanel.Dock="Bottom" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="3" Background="#0E0A17" BorderBrush="#1F1730" BorderThickness="0,1,0,0">
-      <StackPanel>
-        <StackPanel Margin="32,16,32,18">
+    <Border x:Name="Footer" DockPanel.Dock="Bottom" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="3" Background="#0E0A17" BorderBrush="#1F1730" BorderThickness="0,1,0,0" Padding="32,16,32,18">
+        <StackPanel>
           <TextBlock x:Name="Message" TextWrapping="Wrap" Margin="0,0,0,12" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
-          <DockPanel>
+          <DockPanel x:Name="ApplyBar">
             <Button x:Name="Apply" TabIndex="4" Style="{StaticResource Primary}" DockPanel.Dock="Right" VerticalAlignment="Center"/>
             <Button x:Name="UndoAll" TabIndex="3" DockPanel.Dock="Right" Margin="0,0,14,0" Padding="16,11" VerticalAlignment="Center"/>
-            <StackPanel Margin="0,0,24,0" VerticalAlignment="Center">
+            <StackPanel x:Name="Choice" Margin="0,0,24,0" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal"><TextBlock x:Name="Selected" FontSize="16" FontWeight="SemiBold"/><Button x:Name="Clear" TabIndex="1" Style="{StaticResource Link}" Margin="10,0,0,0" VerticalAlignment="Center"/></StackPanel>
               <TextBlock x:Name="Chosen" TextTrimming="CharacterEllipsis" Foreground="#A9A0BC" FontSize="13" Margin="0,2,0,0"/>
             </StackPanel>
           </DockPanel>
         </StackPanel>
-      </StackPanel>
     </Border>
-    <ScrollViewer x:Name="Scroll" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="2" VerticalScrollBarVisibility="Auto" Focusable="False"><ContentControl x:Name="Page" Margin="32,26,28,28" Focusable="False"/></ScrollViewer>
+    <ScrollViewer x:Name="Scroll" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="2" VerticalScrollBarVisibility="Auto" Focusable="False"><ContentControl x:Name="Page" Focusable="False"><ContentControl.Style><Style TargetType="ContentControl">
+      <Setter Property="Margin" Value="32,26,28,28"/>
+      <Style.Triggers><DataTrigger Binding="{Binding ComputedVerticalScrollBarVisibility, RelativeSource={RelativeSource AncestorType=ScrollViewer}}" Value="Visible"><Setter Property="Margin" Value="32,26,14,28"/></DataTrigger></Style.Triggers>
+    </Style></ContentControl.Style></ContentControl></ScrollViewer>
   </DockPanel>
 </Window>

@@ -16,7 +16,17 @@ namespace PCOptimizer
     /// What the app remembers between runs. Written only when something differs from the last time.
     public class Settings
     {
-        public class Data { public string Language, Level; public List<string> Ticked; }
+        public class Data
+        {
+            public string Language, Level;
+            public List<string> Ticked;
+            /// RAM cleaner: what the user chose by hand, and what the last cleaning closed, with the moment it did.
+            public List<string> RamClose, RamKeep;
+            /// The same for the cache cleaner.
+            public List<string> CacheClean, CacheKeep;
+            public List<Ram.Closed> Closed;
+            public long ClosedAt;
+        }
         readonly string file;
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
         string saved;
@@ -27,6 +37,8 @@ namespace PCOptimizer
             this.file = file;
             // A damaged or missing file only means starting fresh.
             try { if (File.Exists(file)) Now = json.Deserialize<Data>(File.ReadAllText(file, Encoding.UTF8)) ?? new Data(); } catch (Exception) { }
+            if (Now.Closed != null) Now.Closed.RemoveAll(c => c == null);
+            if (Now.ClosedAt < 0 || Now.ClosedAt > DateTime.MaxValue.Ticks) Now.ClosedAt = 0;
             saved = json.Serialize(Now);
         }
 
@@ -152,8 +164,16 @@ namespace PCOptimizer
         public static string Redact(string s)
         {
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            foreach (string name in new[] { home, Path.GetFileName(home), Environment.UserName, Environment.MachineName })
-                if (!string.IsNullOrEmpty(name) && name.Length > 1) s = Regex.Replace(s, Regex.Escape(name), "***", RegexOptions.IgnoreCase);
+            s = Redact(s, home, Path.GetFileName(home), Environment.UserName, Environment.MachineName);
+            // Windows may write a name in another way (MARIOR~1), and other accounts have a name and a number too.
+            s = Regex.Replace(s, @"(?<=[a-z]:\\Users\\)(?!Public\b)[^\\/:*?""<>|\r\n]+", "***", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            return Regex.Replace(s, @"S-1-(5-21|12-1)(-\d+)+", "***", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+
+        public static string Redact(string s, params string[] names)
+        {
+            foreach (string name in names)
+                if (!string.IsNullOrEmpty(name) && name.Length > 1) s = Regex.Replace(s, Regex.Escape(name), "***", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             return s;
         }
 
@@ -163,6 +183,7 @@ namespace PCOptimizer
             b.AppendLine("PC Optimizer " + Assembly.GetExecutingAssembly().GetName().Version.ToString(2));
             foreach (string[] s in scan.Specs) b.AppendLine(s[1] + ": " + s[2].Replace("\n", " + "));
             if (scan.ScanOnly != null) b.AppendLine(scan.ScanOnly);
+            foreach (Check c in scan.Checks) b.AppendLine((c.Fine ? "[ok] " : "[!] ") + c.Id + ": " + c.Fact);
             b.AppendLine();
             foreach (Scan.Row r in scan.Rows.Where(r => !Private(r.Tweak.Id)))
                 b.AppendLine((r.On ? "[x] " : r.Blocked != null ? "[-] " : "[ ] ") + r.Tweak.Id + (r.HasUndo ? " (app)" : "") + ": " + (r.Blocked ?? r.Current));

@@ -82,6 +82,42 @@ namespace PCOptimizer
             return list;
         }
 
+        /// The graphics card behind each display in use.
+        public static List<string> DisplayCards()
+        {
+            List<string> list = new List<string>();
+            for (uint i = 0; ; i++)
+            {
+                DISPLAY_DEVICE d = new DISPLAY_DEVICE();
+                d.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                if (!EnumDisplayDevices(null, i, ref d, 0)) return list;
+                if ((d.StateFlags & 1) != 0) list.Add(d.DeviceString);
+            }
+        }
+
+        /// Graphics cards with a monitor connection, without asking WMI.
+        public static List<string> CardNames()
+        {
+            List<string> list = new List<string>();
+            for (uint i = 0; ; i++)
+            {
+                DISPLAY_DEVICE d = new DISPLAY_DEVICE();
+                d.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                if (!EnumDisplayDevices(null, i, ref d, 0)) return list;
+                if (!string.IsNullOrEmpty(d.DeviceString) && !list.Contains(d.DeviceString)) list.Add(d.DeviceString);
+            }
+        }
+
+        [DllImport("tbs.dll")] static extern uint Tbsi_GetDeviceInfo(uint size, uint[] info);
+
+        /// 2 for TPM 2.0, 1 for the old kind, 0 when there is none or it is off, -1 when Windows does not say.
+        public static int TpmVersion()
+        {
+            uint[] info = new uint[4];
+            uint r = Tbsi_GetDeviceInfo(16, info);
+            return r == 0 ? (int)info[1] : r == 0x8028400F ? 0 : -1;
+        }
+
         /// Which monitor is plugged in there, or "" when Windows does not say.
         public static string MonitorAt(string device)
         {
@@ -289,13 +325,48 @@ namespace PCOptimizer
         public static double InstalledGb() { long kb; return GetPhysicallyInstalledSystemMemory(out kb) ? kb / 1048576.0 : 0; }
 
         /// Member of a company's or school's domain.
-        public static bool InDomain()
+        public static bool InDomain() { return InDomain(JoinStatus, PolicyInDomain); }
+
+        /// The Workstation service gives the usual answer. Some slimmed-down PCs turn it off; then Windows' security policy, which is always there, decides.
+        public static bool InDomain(Func<int> usual, Func<bool> policy)
+        {
+            int status = 0;
+            try { status = usual(); } catch (Win32Exception) { }
+            return status == 0 ? policy() : status == 3;
+        }
+
+        [StructLayout(LayoutKind.Sequential)] struct PolicyRequest { public int Length; public IntPtr Root, Name; public int Attributes; public IntPtr Security, Quality; }
+        [DllImport("advapi32.dll")] static extern int LsaOpenPolicy(IntPtr system, ref PolicyRequest request, int access, out IntPtr policy);
+        [DllImport("advapi32.dll")] static extern int LsaQueryInformationPolicy(IntPtr policy, int kind, out IntPtr data);
+        [DllImport("advapi32.dll")] static extern int LsaFreeMemory(IntPtr p);
+        [DllImport("advapi32.dll")] static extern int LsaClose(IntPtr policy);
+        [DllImport("advapi32.dll")] static extern int LsaNtStatusToWinError(int status);
+
+        /// The same from the security policy: only a member of a domain has a domain id there.
+        public static bool PolicyInDomain()
+        {
+            PolicyRequest q = new PolicyRequest();
+            q.Length = Marshal.SizeOf(typeof(PolicyRequest));
+            IntPtr policy, data;
+            int r = LsaOpenPolicy(IntPtr.Zero, ref q, 1, out policy);
+            if (r != 0) throw new Win32Exception(LsaNtStatusToWinError(r));
+            try
+            {
+                r = LsaQueryInformationPolicy(policy, 12, out data);
+                if (r != 0) throw new Win32Exception(LsaNtStatusToWinError(r));
+                try { return Marshal.ReadIntPtr(data, 64) != IntPtr.Zero; } // POLICY_DNS_DOMAIN_INFO.Sid
+                finally { LsaFreeMemory(data); }
+            }
+            finally { LsaClose(policy); }
+        }
+
+        static int JoinStatus()
         {
             IntPtr name;
             int status, r = NetGetJoinInformation(null, out name, out status);
             if (r != 0) throw new Win32Exception(r);
             NetApiBufferFree(name);
-            return status == 3;
+            return status;
         }
 
         /// Managed from afar by a company or school, without being a member of its domain.

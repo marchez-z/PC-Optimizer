@@ -211,10 +211,25 @@ namespace PCOptimizer
 
         static void Try(Action a) { try { a(); } catch (Exception) { } }
 
+        /// From the registry, because WMI is broken on some PCs, and an X3D processor must never be missed.
+        public static string CpuName(Func<string> ask)
+        {
+            string name = Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", null) as string;
+            return (string.IsNullOrWhiteSpace(name) ? ask() : name).Trim();
+        }
+
+        /// WMI knows every card; without it, at least the ones with a monitor connection.
+        public static List<string> GpuNames(Func<List<string>> ask)
+        {
+            List<string> all = null;
+            Try(() => all = ask());
+            return all != null && all.Count > 0 ? all : Native.CardNames();
+        }
+
         public static void Read()
         {
-            Try(() => Cpu = Convert.ToString(Query("SELECT Name FROM Win32_Processor").First()["Name"]).Trim());
-            Try(() => Gpus = Query("SELECT Name FROM Win32_VideoController").Select(o => Convert.ToString(o["Name"])).ToList());
+            Try(() => Cpu = CpuName(() => Convert.ToString(Query("SELECT Name FROM Win32_Processor").First()["Name"])));
+            Try(() => Gpus = GpuNames(() => Query("SELECT Name FROM Win32_VideoController").Select(o => Convert.ToString(o["Name"])).ToList()));
             Try(() =>
             {
                 List<ManagementObject> m = Query("SELECT Capacity, ConfiguredClockSpeed, SMBIOSMemoryType FROM Win32_PhysicalMemory").ToList();
@@ -315,7 +330,8 @@ namespace PCOptimizer
             return new RegValue { Hive = RegistryHive.CurrentUser, Path = @"Software\Microsoft\DirectX\UserGpuPreferences", Name = "DirectXUserGlobalSettings", Kind = RegistryValueKind.String };
         }
 
-        public static List<Tweak> Build()
+        /// The elevated copy needs only what an administrator changes, so it does not open files that any program can put in the user's Startup folder.
+        public static List<Tweak> Build(bool elevated = false)
         {
             const string adv = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", edge = @"SOFTWARE\Policies\Microsoft\Edge";
             Func<string> laptop = () => Native.HasBattery() ? Txt.T("Laptop: this would add heat and use more battery.", "Portatile: scalderebbe di più e consumerebbe la batteria.") : null;
@@ -379,6 +395,10 @@ namespace PCOptimizer
             }
 
             // ----- power
+            // Only for laptops: a desktop PC gets the power plan above instead.
+            list.Add(new PowerModeTweak { Id = "power-mode", Section = Section.Power, Admin = true, Present = () => Hardware.Build >= 22000 && Native.HasBattery(),
+                Title = new Txt("Laptop: best performance while plugged in", "Portatile: prestazioni ottimali con alimentazione collegata"),
+                Why = new Txt("Windows' own power mode. It may help when the processor is the limit, but adds heat and fan noise. Nothing changes on battery.", "È la modalità di Windows. Può aiutare quando il limite è il processore, ma aumenta calore e rumore. A batteria non cambia nulla.") });
             list.Add(new PowerSettingTweak { Id = "usb-power-saving", Section = Section.Power, Level = Level.Advanced, Admin = true, Sub = new Guid("2a737441-1930-4402-8d77-b2bebba308a3"), Setting = new Guid("48e6b7a6-50f5-4782-a5d4-53bb8f07e226"),
                 Title = new Txt("USB power saving off", "Risparmio energetico USB disattivato"),
                 Why = new Txt("USB devices no longer go to sleep. Sleeping can cause brief dropouts. Only while plugged in.", "I dispositivi USB non vanno più in sospensione, che può causare brevi disconnessioni. Solo con alimentazione collegata.") });
@@ -403,7 +423,7 @@ namespace PCOptimizer
             // ----- lighter Windows
             list.Add(new RegTweak { Id = "end-task", Section = Section.Lighter, Level = Level.Basic,
                 Title = new Txt("\"End task\" on the taskbar", "\"Termina attività\" sulla barra"),
-                Why = new Txt("Close a frozen game with a right-click on its taskbar icon.", "Chiudi un gioco bloccato con il tasto destro sulla sua icona."),
+                Why = new Txt("Close a frozen game with a right-click on its taskbar icon.", "Chiudi un gioco bloccato con il tasto destro sulla sua icona nella barra."),
                 Values = { User(adv + @"\TaskbarDeveloperSettings", "TaskbarEndTask", 1, null) } });
             list.Add(new RegTweak { Id = "widgets", Section = Section.Lighter, Level = Level.Ultra, Admin = true, Restart = true,
                 BlockedBy = () => WidgetsBlocked(HasWidgets(), WidgetsGuarded(), Widgets().Read()),
@@ -511,7 +531,7 @@ namespace PCOptimizer
 
             // One unreadable folder or key must not cost the whole scan.
             if (Hardware.TwoGpus()) try { list.AddRange(InstalledGames()); } catch (Exception) { }
-            try { list.AddRange(StartupApps()); } catch (Exception) { }
+            try { list.AddRange(StartupApps(elevated)); } catch (Exception) { }
             return list;
         }
 
@@ -560,18 +580,20 @@ namespace PCOptimizer
                 .Select(id => id.Substring(4)).Select(exe => (Tweak)GpuChoice(Path.GetFileNameWithoutExtension(exe), exe)).ToList();
         }
 
-        static List<Tweak> StartupApps()
+        static List<Tweak> StartupApps(bool elevated)
         {
             List<Tweak> list = new List<Tweak>();
             // One unreadable folder or key must not hide the other programs.
             Action<Action> part = a => { try { a(); } catch (Exception) { } };
             const string run = @"Software\Microsoft\Windows\CurrentVersion\Run";
-            part(() => AddRun(list, RegistryHive.CurrentUser, run, "Run"));
+            if (!elevated) part(() => AddRun(list, RegistryHive.CurrentUser, run, "Run"));
             part(() => AddRun(list, RegistryHive.LocalMachine, run, "Run"));
             part(() => AddRun(list, RegistryHive.LocalMachine, @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "Run32"));
-            part(() => AddFolder(list, RegistryHive.CurrentUser, Environment.SpecialFolder.Startup));
+            if (!elevated) part(() => AddFolder(list, RegistryHive.CurrentUser, Environment.SpecialFolder.Startup));
             part(() => AddFolder(list, RegistryHive.LocalMachine, Environment.SpecialFolder.CommonStartup));
-            part(() => AddStore(list));
+            if (!elevated) part(() => AddStore(list));
+            // They are never changed, so the elevated copy does not need them.
+            if (!elevated) part(() => list.AddRange(SignInTasks.All()));
             // First the ones that still start.
             return list.OrderBy(t => t.IsOn()).ThenBy(t => t.Title.ToString(), StringComparer.OrdinalIgnoreCase).ToList();
         }
@@ -592,6 +614,9 @@ namespace PCOptimizer
             foreach (KeyValuePair<string, Txt> c in Cautions) if (Regex.IsMatch(program, c.Key, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return c.Value;
             return new Txt("", "");
         }
+
+        /// Protects the PC or drives its hardware.
+        public static bool Essential(string program) { return Cautions.Take(2).Any(c => Regex.IsMatch(program, c.Key, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)); }
 
         static void AddRun(List<Tweak> list, RegistryHive hive, string path, string approved)
         {
@@ -667,10 +692,20 @@ namespace PCOptimizer
                 Values = { new RegValue { Hive = hive, Path = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\" + approved, Name = name, Kind = RegistryValueKind.Binary, Target = StartupTweak.DisabledMark() } } });
         }
 
+        /// Shown only when there are such games.
+        public static List<Guide> XboxGuide(int games)
+        {
+            List<Guide> g = new List<Guide>();
+            if (games > 0) g.Add(new Guide { Id = "guide-xbox", Title = new Txt("Xbox and Game Pass games", "Giochi Xbox e Game Pass"), Status = games + (games == 1 ? Txt.T(" game", " gioco") : Txt.T(" games", " giochi")),
+                Link = "ms-settings:display-advancedgraphics", LinkText = new Txt("Open Graphics settings", "Apri impostazioni grafica"),
+                Text = new Txt("This PC has two graphics cards. For these games, choose the faster one in Windows: pick the game in the list, or add it as a Microsoft Store app, then choose High performance.", "Questo PC ha due schede video. Per questi giochi scegli la più potente in Windows: seleziona il gioco nell'elenco, o aggiungilo come app del Microsoft Store, poi scegli Prestazioni elevate.") });
+            return g;
+        }
+
         public static List<Guide> Guides()
         {
             List<Guide> g = new List<Guide>();
-            bool slow = !Native.HasBattery() && ((Hardware.RamType == 26 && Hardware.RamSpeed <= 2666) || (Hardware.RamType == 34 && Hardware.RamSpeed <= 4800));
+            bool slow = !Native.HasBattery() && Hardware.RamSpeed > 0 && ((Hardware.RamType == 26 && Hardware.RamSpeed <= 2666) || (Hardware.RamType == 34 && Hardware.RamSpeed <= 4800));
             g.Add(new Guide { Id = "guide-ram", Attention = slow, Title = new Txt("RAM speed (XMP / EXPO)", "Velocità della RAM (XMP / EXPO)"),
                 Status = Hardware.RamSpeed > 0 ? Hardware.RamSpeed + " MT/s" : "",
                 Text = slow ? new Txt("This looks like the basic speed. Compare it with the number on the RAM box. If yours is lower, enable XMP or EXPO in the BIOS.", "Sembra la velocità di base. Confrontala con quella sulla confezione della RAM. Se la tua è più bassa, attiva XMP o EXPO nel BIOS.")
@@ -685,6 +720,8 @@ namespace PCOptimizer
                 Text = new Txt("Set 1000 Hz in your mouse software. That is a report every 1 ms, against 8 ms at 125 Hz.", "Imposta 1000 Hz nel software del mouse: un segnale ogni 1 ms, contro 8 ms a 125 Hz.") });
             g.Add(new Guide { Id = "guide-rebar", Title = new Txt("Resizable BAR", "Resizable BAR"), Status = "BIOS",
                 Text = new Txt("Enable \"Resizable BAR\" and \"Above 4G Decoding\" in the BIOS if your graphics card supports them.", "Attiva \"Resizable BAR\" e \"Above 4G Decoding\" nel BIOS se la scheda video li supporta.") });
+
+            if (Hardware.TwoGpus()) try { g.AddRange(XboxGuide(Games.Xbox().Count)); } catch (Exception) { }
 
             if (HasWidgets() && WidgetsGuarded())
                 g.Add(new Guide { Id = "guide-widgets", Title = new Txt("Widgets", "Widget"),
