@@ -1,3 +1,5 @@
+// Copyright (C) 2026 marchez-z
+// SPDX-License-Identifier: GPL-3.0-or-later
 using System;
 using System.Diagnostics;
 using System.Globalization;
@@ -11,7 +13,8 @@ using System.Windows;
 
 [assembly: AssemblyTitle("PC Optimizer")]
 [assembly: AssemblyProduct("PC Optimizer")]
-[assembly: AssemblyVersion("0.14.0.0")]
+[assembly: AssemblyCopyright("Copyright © 2026 marchez-z. GNU GPL version 3 or later.")]
+[assembly: AssemblyVersion("0.15.0.0")]
 // With SystemLibrariesOnly below: a library dropped next to the app (Downloads!) must never be loaded in place of a Windows one.
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 

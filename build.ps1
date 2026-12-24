@@ -1,3 +1,5 @@
+# Copyright (C) 2026 marchez-z
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds dist\PCOptimizer.exe with the compiler that ships with Windows. -Test also runs the tests.
 # -SignWith takes a code signing certificate, for example (Get-Item Cert:\CurrentUser\My\<thumbprint>). It asks a public time server for a time stamp.
 param([switch]$Test, $SignWith, [string]$TestDir = (Join-Path $env:TEMP 'PCOptimizerTest'))
@@ -36,6 +38,6 @@ if ($SignWith) {
     "Signed by $($s.SignerCertificate.Subject): $($s.Status)"
 }
 Get-Item "$PSScriptRoot\dist\PCOptimizer.exe" | ForEach-Object { "$($_.Name): $([math]::Round($_.Length / 1KB)) KB" }
-# What to send to a friend: the app and a short note, in one zip.
-Compress-Archive -Path "$PSScriptRoot\dist\PCOptimizer.exe", "$PSScriptRoot\share\*.txt" -DestinationPath "$PSScriptRoot\dist\PCOptimizer.zip" -Force
+# What to send to a friend: the app, a short note and the licence, in one zip.
+Compress-Archive -Path "$PSScriptRoot\dist\PCOptimizer.exe", "$PSScriptRoot\share\*.txt", "$PSScriptRoot\LICENSE.txt" -DestinationPath "$PSScriptRoot\dist\PCOptimizer.zip" -Force
 "PCOptimizer.exe SHA256: $((Get-FileHash "$PSScriptRoot\dist\PCOptimizer.exe" -Algorithm SHA256).Hash)"

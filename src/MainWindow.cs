@@ -1,3 +1,5 @@
+// Copyright (C) 2026 marchez-z
+// SPDX-License-Identifier: GPL-3.0-or-later
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -121,6 +123,7 @@ namespace PCOptimizer
         // Without /f: Windows still lets programs ask about unsaved work.
         public Action RestartPc = () => Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/r /t 0") { UseShellExecute = false, CreateNoWindow = true });
         public Action<string> OpenPage = page => Process.Start(new ProcessStartInfo(page) { UseShellExecute = true });
+        public const string LicencePage = "https://github.com/marchez-z/PC-Optimizer/blob/main/LICENSE.txt";
         static string ProfileFilter { get { return Txt.T("PC Optimizer profile", "Profilo di PC Optimizer") + "|*.pcoprofile"; } }
 
         static readonly Brush Panel = Paint("#120E1C"), Line = Paint("#2B2140"), White = Paint("#F2EDFB"), Soft = Paint("#A9A0BC"), Good = Paint("#6EE7B0"), Warn = Paint("#FFC861"), Accent = Paint("#C99BFF"), Bad = Paint("#FF8FA3"), Tint = Paint("#241638");
@@ -167,6 +170,7 @@ namespace PCOptimizer
                 List<Tweak> all = scan.Rows.Where(r => r.HasUndo).Select(r => r.Tweak).ToList();
                 if (Question(Txt.T("Put back the original value of every setting this app changed? Settings: ", "Ripristinare il valore originale di tutte le impostazioni modificate dall'app? Impostazioni: ") + all.Count + ".", Txt.T("Undo everything", "Ripristina tutto"), Txt.T("Keep them", "Mantieni"))) await Undo(all);
             };
+            Find<Button>("Licence").Click += (s, e) => { try { OpenPage(LicencePage); } catch (Exception x) { Say(Txt.T("Could not open it: ", "Apertura non riuscita: ") + x.Message, Bad); } };
             Apply.Click += async (s, e) => await ApplySelected();
             Window.Closing += (s, e) => { if (busy && !scanning) e.Cancel = true; else Remember(); };
             RefreshTweak.Confirm = () => (bool)Window.Dispatcher.Invoke(new Func<bool>(AskKeepRefresh));
@@ -201,6 +205,10 @@ namespace PCOptimizer
             Find<Button>("Clear").Content = Txt.T("Clear", "Deseleziona");
             Find<Button>("UndoAll").Content = Txt.T("Undo everything", "Ripristina tutto");
             Version v = Assembly.GetExecutingAssembly().GetName().Version;
+            Button licence = Find<Button>("Licence");
+            licence.Content = "\u00A9 2026 marchez-z, GPL";
+            licence.ToolTip = Txt.T("Free software under the GNU GPL, version 3 or later, without any warranty. Opens the licence in your browser.", "Software libero con licenza GNU GPL, versione 3 o successiva, senza alcuna garanzia. Apre la licenza nel browser.");
+            AutomationProperties.SetName(licence, Txt.T("Copyright 2026 marchez-z, GNU GPL licence", "Copyright 2026 marchez-z, licenza GNU GPL"));
             Find<TextBlock>("Version").Text = Txt.T("Test version ", "Versione di prova ") + v.Major + "." + v.Minor;
             Count();
         }

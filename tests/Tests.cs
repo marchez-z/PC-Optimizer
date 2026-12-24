@@ -1,3 +1,5 @@
+// Copyright (C) 2026 marchez-z
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Runs the engine and the real window against scratch data. It never applies a real tweak.
 using System;
 using System.Collections.Generic;
@@ -627,6 +629,9 @@ static class Tests
         await Until(() => Words(page).Contains("On this PC (3)"));
         Shot(m.Window, Path.Combine(shots, "points.png"), 760);
         Check(Words(page).Count(w => w == "Made by this app") == 1 && Words(page).Contains("Installed NoPing") && msg.Visibility != Visibility.Visible, "window: lists the restore points and marks its own");
+        string page2 = null; m.OpenPage = x => page2 = x;
+        Click((Button)m.Window.FindName("Licence"));
+        Check(page2 == MainWindow.LicencePage && ((string)((Button)m.Window.FindName("Licence")).Content).Contains("marchez-z"), "window: shows the copyright and opens the licence");
         Click(tagged("rstrui.exe"));
         Check(tool == "rstrui.exe", "window: opens System Restore");
 

@@ -116,7 +116,8 @@
         <StackPanel DockPanel.Dock="Bottom" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="3" Margin="0,12,0,0">
           <Button x:Name="Update" Margin="0,0,0,8" Visibility="Collapsed"/>
           <DockPanel><Button x:Name="Language" DockPanel.Dock="Right" Margin="8,0,0,0"/><Button x:Name="Rescan"/></DockPanel>
-          <TextBlock x:Name="Version" Foreground="#9A90AF" FontSize="12" HorizontalAlignment="Center" Margin="0,12,0,0"/></StackPanel>
+          <TextBlock x:Name="Version" Foreground="#9A90AF" FontSize="12" HorizontalAlignment="Center" Margin="0,12,0,0"/>
+          <Button x:Name="Licence" Style="{StaticResource Link}" FontSize="12" HorizontalAlignment="Center" Margin="0,4,0,0"/></StackPanel>
         <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.TabIndex="2"><StackPanel x:Name="Nav"/></ScrollViewer>
       </DockPanel>
     </Border>

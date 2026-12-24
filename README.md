@@ -1,14 +1,18 @@
-# PC Optimizer (0.14, test version)
+# PC Optimizer (0.15, test version)
 
 Scans a Windows 11 PC, shows which gaming settings can be improved, and applies the level you choose with one button. English and Italian.
 
-**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.14/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.14/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
+**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.15/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.15/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
 
 ## Use it
 
-1. Download `PCOptimizer.exe` and open it, or extract `PCOptimizer.zip` into an empty folder first. Nothing to install. The app is not signed, so Windows may show "Windows protected your PC": choose **More info**, then **Run anyway**.
+1. Download `PCOptimizer.exe` and open it, or extract `PCOptimizer.zip` into an empty folder first. Nothing to install. The app is not signed, so Windows may show "Windows protected your PC": choose **More info**, then **Run anyway**. If the message says **Smart App Control** (Controllo intelligente delle app), see below.
 2. Choose a level on the Home page. The list below it shows exactly what will change, and whether Windows will ask for permission or a restart is needed.
 3. Press **Apply** and choose whether Windows should create a restore point first. A result page then lists every change with its value before and after, read back from Windows. Windows asks for administrator permission when a restore point or an administrator setting is included.
+
+### Blocked by Smart App Control?
+
+Some Windows 11 PCs have Smart App Control on. It blocks every app that Microsoft does not know yet and that has no digital signature, which includes this one for now. Windows [offers no exception for a single app](https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003). Please wait for a signed version: Smart App Control protects the whole PC, and the app never touches it.
 
 ## Levels
 
@@ -91,3 +95,13 @@ The button compares versions and offers to open the page. It never downloads a p
 **Signing.** With a code signing certificate installed in Windows:
 
     .\build.ps1 -SignWith (Get-Item Cert:\CurrentUser\My\<thumbprint>)
+
+## Licence
+
+Copyright (C) 2026 marchez-z
+
+PC Optimizer is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License](LICENSE.txt) as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but without any warranty; without even the implied warranty of merchantability or fitness for a particular purpose.
+
+In short: use it, change it and share it. If you share it, changed or not, keep the copyright notice and this licence, and make your source code available under the same terms.
+
+The settings marked as Chris Titus' recommendations are based on his [WinUtil](https://github.com/ChrisTitusTech/winutil) (MIT licence).
