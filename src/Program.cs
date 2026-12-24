@@ -11,7 +11,7 @@ using System.Windows;
 
 [assembly: AssemblyTitle("PC Optimizer")]
 [assembly: AssemblyProduct("PC Optimizer")]
-[assembly: AssemblyVersion("0.10.0.0")]
+[assembly: AssemblyVersion("0.11.0.0")]
 // With SystemLibrariesOnly below: a library dropped next to the app (Downloads!) must never be loaded in place of a Windows one.
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 

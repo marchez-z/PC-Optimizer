@@ -155,6 +155,17 @@ namespace PCOptimizer
             if (!SystemParametersInfo(4, 0, m, 3)) throw new Win32Exception();
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetPackagesByPackageFamily(string family, ref uint count, IntPtr names, ref uint length, IntPtr buffer);
+
+        /// Whether this account has the Windows component. Unknown counts as yes, so that a setting is never hidden by mistake.
+        public static bool HasPackage(string family)
+        {
+            uint count = 0, length = 0;
+            try { return GetPackagesByPackageFamily(family, ref count, IntPtr.Zero, ref length, IntPtr.Zero) != 0 || count > 0; }
+            catch (EntryPointNotFoundException) { return true; }
+        }
+
         public static bool HasBattery()
         {
             SYSTEM_POWER_STATUS s;

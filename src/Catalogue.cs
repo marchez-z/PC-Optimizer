@@ -326,6 +326,7 @@ namespace PCOptimizer
                 Why = new Txt("Close a frozen game with a right-click on its taskbar icon.", "Chiudi un gioco bloccato con il tasto destro sulla sua icona."),
                 Values = { User(adv + @"\TaskbarDeveloperSettings", "TaskbarEndTask", 1, null) } });
             list.Add(new RegTweak { Id = "widgets", Section = Section.Lighter, Level = Level.Ultra, Admin = true, Restart = true,
+                BlockedBy = () => Native.HasPackage("MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy") ? null : Txt.T("Widgets are not installed on this PC, so there is nothing to turn off.", "I widget non sono installati su questo PC: non c'è nulla da disattivare."),
                 Title = new Txt("Widgets off", "Widget disattivati"),
                 Why = new Txt("Frees some memory. The news and weather panel disappears.", "Libera un po' di memoria. Il pannello con notizie e meteo scompare."),
                 Values = { Machine(@"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 0) } });

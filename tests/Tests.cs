@@ -112,6 +112,7 @@ static class Tests
 
         RegTweak blocked = Reg("bl", "BL", 1, false); blocked.BlockedBy = () => "no";
         Check(e.Apply(new List<Tweak> { blocked }, false).Count(Outcome.Failed) == 1 && Get("BL") == null, "blocked tweak is never applied");
+        Check(!Native.HasPackage("PCOptimizer.NotThere_cw5n1h2txyewy") && Native.HasPackage("Microsoft.WindowsStore_8wekyb3d8bbwe") && Native.HasPackage("not a family name"), "a missing Windows component is noticed, an unclear answer is not");
     }
 
     static bool Throws_(Action a) { try { a(); return false; } catch (Exception) { return true; } }
@@ -124,8 +125,10 @@ static class Tests
         {
             Job job = new Job { Ids = new List<string> { "nope", "nope2" }, JournalDir = dir, Sid = sid, Signal = name };
             string arg = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(job)));
-            try { Engine.ExecuteArgument(arg); } finally { RegValue.UserSid = null; }
-            Check(s.WaitOne(0) && s.WaitOne(0) && !s.WaitOne(0), "the elevated copy signals each finished step");
+            int code = 0, signals = 0;
+            try { code = Engine.ExecuteArgument(arg); } finally { RegValue.UserSid = null; }
+            while (s.WaitOne(0)) signals++;
+            Check(signals == 2, "the elevated copy signals each finished step" + (signals == 2 ? "" : ": " + signals + " signals, code " + code));
         }
 
         string file = Path.Combine(dir, "settings", "s.json");
