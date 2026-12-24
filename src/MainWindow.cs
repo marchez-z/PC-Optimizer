@@ -39,6 +39,7 @@ namespace PCOptimizer
             Scan s = new Scan();
             foreach (Tweak t in tweaks)
             {
+                try { if (t.Present != null && !journal.Has(t.Id) && !t.Present()) continue; } catch (Exception) { } // shown with the error below
                 Row r = new Row { Tweak = t, HasUndo = journal.Has(t.Id) };
                 try { r.Blocked = t.Blocked(); r.On = t.IsOn(); r.Current = t.Current(); if (r.HasUndo) r.Proof = t.Proof(journal.Load(t.Id), t.Capture()); }
                 catch (Exception e) { r.Blocked = Txt.T("Could not be read: ", "Lettura non riuscita: ") + e.Message; }
@@ -339,6 +340,14 @@ namespace PCOptimizer
 
         async Task ApplyThese(List<Tweak> chosen)
         {
+            foreach (Tweak t in chosen.Where(t => t.Warns))
+            {
+                string warning;
+                SetBusy(true);
+                try { warning = await Task.Run(() => t.Warning()); } // may count many files
+                finally { SetBusy(false); }
+                if (warning != null && !Question(warning, Txt.T("Continue", "Continua"), Txt.T("Cancel", "Annulla"))) return;
+            }
             bool? point = AskPoint();
             if (point == null) return;
             Say(null, null);
@@ -666,10 +675,12 @@ namespace PCOptimizer
             StackPanel list = new StackPanel();
             Button all = null;
             // Startup apps are a choice one by one: some of them drive a headset or a mouse.
-            if (rows.Any(CanPick) && i.Section != Section.Startup)
+            // What needs a warning is only ever ticked on its own.
+            Func<Scan.Row, bool> together = r => CanPick(r) && !r.Tweak.Warns;
+            if (rows.Any(together) && i.Section != Section.Startup)
             {
                 all = new Button { Content = Txt.T("Select all", "Seleziona tutto"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20, 0, 0, 0), Tag = "all" };
-                all.Click += (s, e) => { foreach (Scan.Row r in rows.Where(CanPick)) boxes[r.Tweak.Id].IsChecked = true; };
+                all.Click += (s, e) => { foreach (Scan.Row r in rows.Where(together)) boxes[r.Tweak.Id].IsChecked = true; };
             }
             list.Children.Add(Header(i.Title.ToString(), i.Note.ToString(), all));
             Group group = new Group { Page = list, All = all };

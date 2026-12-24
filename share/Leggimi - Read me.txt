@@ -13,7 +13,7 @@ ITALIANO
 Vuoi tornare indietro? Premi Ripristina accanto a un'impostazione, oppure Ripristina tutto.
 Qualcosa non va? Cronologia > Copia rapporto, e incollalo a chi ti ha dato l'app.
 Non aprirla con "Esegui come amministratore": chiede il permesso da sola quando serve.
-Serve Windows 11. L'app non disinstalla nulla, non disattiva l'antivirus e non resta attiva in background.
+Serve Windows 11. L'app disinstalla solo OneDrive, e solo se lo scegli tu, non disattiva l'antivirus e non resta attiva in background.
 
 ENGLISH
 1. Extract this zip into an empty folder, then open PCOptimizer.exe.
@@ -28,7 +28,7 @@ ENGLISH
 Want to go back? Press Undo next to a setting, or Undo everything.
 Something wrong? History > Copy report, and paste it to whoever gave you the app.
 Do not use "Run as administrator": the app asks for permission by itself when needed.
-Needs Windows 11. The app uninstalls nothing, does not turn off your antivirus and does not stay in the background.
+Needs Windows 11. The app only uninstalls OneDrive, and only if you choose it, does not turn off your antivirus and does not stay in the background.
 
 © 2026 marchez-z. Software libero, licenza GNU GPL 3 o successiva, senza garanzia / Free software, GNU GPL 3 or later, no warranty: LICENSE.txt
 Codice / Source code: https://github.com/marchez-z/PC-Optimizer

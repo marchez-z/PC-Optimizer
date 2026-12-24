@@ -34,6 +34,9 @@ static class Tests
     static object Get(string name) { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Scratch)) return k == null ? null : k.GetValue(name); }
     static void Put(string name, object v, RegistryValueKind kind) { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Scratch)) k.SetValue(name, v, kind); }
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadLibrary(string file);
+    [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr library);
+    class Careful : RegTweak { public override string Warning() { return "Careful?"; } }
     class Throws : RegTweak { public override void Apply() { base.Apply(); throw new Exception("boom"); } }
     class DeniedTweak : RegTweak { public override void Apply() { throw new System.ComponentModel.Win32Exception(5); } }
     class Declines : RegTweak { public override void Apply() { throw new DeclinedException(); } }
@@ -687,6 +690,21 @@ static class Tests
         await Until(() => msg.Text.StartsWith("Restored"));
         Check(msg.Text.StartsWith("Restored: 3.") && Get("W1") == null && Get("W2") == null && Get("W3") == null, "window: undo everything");
         Check(chosen() == "", "window: what was undone is not ticked again");
+        // A tweak with a warning of its own is confirmed before the question about the restore point.
+        tweaks.Add(new Careful { Id = "careful", Warns = true, Level = Level.Extra, Section = Section.Lighter, Title = new Txt("careful", ""), Why = new Txt("careful", ""), Values = { new RegValue { Hive = RegistryHive.CurrentUser, Path = Scratch, Name = "W9", Target = 1 } } });
+        await m.Refresh();
+        Open(m, "Lighter");
+        Check(!All<Button>(page).Any(b => (string)b.Tag == "all"), "window: Select all leaves out what needs a warning");
+        All<CheckBox>(page).Last().IsChecked = true;
+        int points = 0; m.AskPoint = () => { points++; return false; };
+        asked = null; answer = false; Click(apply);
+        await Until(() => asked != null && page.IsEnabled);
+        Check(asked == "Careful?" && points == 0 && Get("W9") == null, "window: a warning is asked first, and Cancel applies nothing");
+        answer = true; Click(apply);
+        await Until(() => Get("W9") != null && undo.IsEnabled);
+        Check(points == 1 && msg.Text.StartsWith("Applied: 1."), "window: Continue goes on to the restore point question");
+        Click(undo);
+        await Until(() => Get("W9") == null && page.IsEnabled);
         Open(m, "Input");
         All<CheckBox>(page).First().IsChecked = true;
         m.Window.Close();
@@ -726,6 +744,101 @@ static class Tests
         List<Games.Game> epic = Games.Epic(items);
         Check(epic.Count == 1 && epic[0].Name == "Seven" && epic[0].Exe == alone, "games: Epic, without add-ons and unfinished downloads");
         Check(new[] { "Riot Client", "Riot Vanguard", "Battlestate Games Launcher 15.2", "Ubisoft Connect", "EA app", "Battle.net", "", null }.All(n => !Games.IsGame(n)) && new[] { "VALORANT", "Teamfight Tactics", "RV There Yet?", "Overwatch 2" }.All(Games.IsGame), "games: launchers are not games");
+    }
+
+    /// A made-up PC: no real program, folder or setting is touched.
+    static void OneDriveTests()
+    {
+        string reg = Scratch + @"\od\", clsid = @"Software\Classes\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}";
+        List<string> ran = new List<string>();
+        int round = 0;
+        // kind: "user", "machine" or "missing"
+        Func<string, OneDriveTweak.Pc> make = kind =>
+        {
+            string root = Path.Combine(dir, "od" + round++ + "-" + Guid.NewGuid().ToString("N").Substring(0, 6)), own = Path.Combine(root, @"home\AppData\OneDrive"), all = Path.Combine(root, "Program Files"), win = Path.Combine(root, "OneDriveSetup.exe");
+            Action<string> file = f => { Directory.CreateDirectory(Path.GetDirectoryName(f)); File.WriteAllText(f, "x"); };
+            Action install = () => { string at = kind == "machine" ? all : own; file(Path.Combine(at, "OneDrive.exe")); file(Path.Combine(at, @"1.2\OneDriveSetup.exe")); };
+            bool package = true;
+            file(win); file(Path.Combine(own, @"logs\a.log")); file(Path.Combine(root, @"temp\S-1\t.tmp")); file(Path.Combine(root, "OneDrive.lnk"));
+            File.SetAttributes(Path.Combine(own, @"logs\a.log"), FileAttributes.ReadOnly);
+            if (kind != "missing") install();
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(reg + @"Software\Microsoft\OneDrive\Accounts\Personal")) k.SetValue("UserFolder", Path.Combine(root, @"home\OneDrive"));
+            Registry.CurrentUser.CreateSubKey(reg + clsid + @"\Shell").Dispose();
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(reg + "Environment")) { k.SetValue("OneDrive", Path.Combine(root, @"home\OneDrive")); k.SetValue("Path", "keep"); }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(reg + @"Software\Microsoft\Windows\CurrentVersion\Run")) { k.SetValue("OneDrive", "x"); k.SetValue("Other", "keep"); }
+            Directory.CreateDirectory(Path.Combine(root, @"home\OneDrive")); Directory.CreateDirectory(Path.Combine(root, "trash"));
+            return new OneDriveTweak.Pc
+            {
+                Own = own, Shared = { all }, Extra = { Path.Combine(root, @"temp\S-1"), Path.Combine(root, "OneDrive.lnk") }, TempParent = Path.Combine(root, "temp"), Setups = { win }, Root = reg, Profile = Path.Combine(root, "home"), Trash = Path.Combine(root, "trash"),
+                KnownFolders = { Path.Combine(root, @"home\Desktop"), "" }, HasPackage = () => package, RemovePackage = () => package = false, WaitMs = 600,
+                Run = (exe, arguments, admin) =>
+                {
+                    ran.Add((exe == win ? "windows " : "own ") + arguments + (admin ? " admin" : ""));
+                    if (arguments.StartsWith("/uninstall")) File.Delete(Path.Combine(kind == "machine" ? all : own, "OneDrive.exe")); else install();
+                }
+            };
+        };
+        Func<string, string> env = n => { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(reg + "Environment")) return k.GetValue(n) as string; };
+        foreach (string kind in new[] { "user", "machine" })
+        {
+            OneDriveTweak.Pc pc = make(kind); ran.Clear();
+            string mine = Path.Combine(pc.Profile, @"OneDrive\Photos\me.jpg"); Directory.CreateDirectory(Path.GetDirectoryName(mine)); File.WriteAllText(mine, "photo");
+            OneDriveTweak t = new OneDriveTweak(pc) { Id = "onedrive", Title = new Txt("OneDrive", "") };
+            Engine e = new Engine(NewJournal()) { Elevate = j => { throw new InvalidOperationException(); } };
+            List<Tweak> list = new List<Tweak> { t };
+            Check(!t.IsOn() && t.Present() && t.Blocked() == null && t.Warning().Contains("Undo installs"), "OneDrive: found, for " + kind);
+            RunReport r = e.Apply(list, false);
+            bool admin = kind == "machine";
+            Check(r.Count(Outcome.Done) == 1 && ran.SequenceEqual(new[] { admin ? "own /uninstall /allusers admin" : "own /uninstall" }), "OneDrive: its own uninstaller, as administrator only when it is for everybody: " + string.Join("|", ran) + " " + r.Results[0].Error);
+            Check(r.Results[0].Proof == "OneDrive: installed → not installed" && !Directory.Exists(pc.Own) && !Directory.Exists(pc.TempParent) && !File.Exists(pc.Extra[1]) && !pc.HasPackage(), "OneDrive: leftover files are gone");
+            using (RegistryKey a = Registry.CurrentUser.OpenSubKey(reg + @"Software\Microsoft\OneDrive")) using (RegistryKey b = Registry.CurrentUser.OpenSubKey(reg + clsid)) using (RegistryKey c = Registry.CurrentUser.OpenSubKey(reg + @"Software\Microsoft\Windows\CurrentVersion\Run"))
+                Check(a == null && b == null && env("OneDrive") == null && env("Path") == "keep" && c.GetValue("OneDrive") == null && (string)c.GetValue("Other") == "keep", "OneDrive: only its own settings are gone");
+            Check(File.ReadAllText(mine) == "photo" && File.Exists(pc.Setups[0]), "OneDrive: personal files and Windows' installer stay");
+            Check(t.IsOn() && !t.Present() && Scan.Of(list, e.Journal).Rows.Count == 1 && Scan.Of(list, NewJournal()).Rows.Count == 0, "OneDrive: once gone it is shown only while it can be undone");
+            ran.Clear(); r = e.Undo(list);
+            Check(r.Count(Outcome.Done) == 1 && ran.SequenceEqual(new[] { admin ? "windows /allusers /silent admin" : "windows /silent" }) && !t.IsOn() && !e.Journal.Has("onedrive"), "OneDrive: undo installs it again the same way: " + string.Join("|", ran));
+        }
+        {
+            OneDriveTweak.Pc pc = make("missing"); ran.Clear();
+            string held = Path.Combine(pc.Own, @"logs\a.log"), junk = Path.Combine(pc.Profile, @"OneDrive\desktop.ini"); File.WriteAllText(junk, "x"); File.SetAttributes(junk, FileAttributes.Hidden | FileAttributes.System);
+            OneDriveTweak t = new OneDriveTweak(pc) { Id = "onedrive", Title = new Txt("OneDrive", "") };
+            Engine e = new Engine(NewJournal());
+            RunReport r;
+            Check(t.Present() && t.Warning().Contains("cannot be undone") && !t.Warning().Contains("onedrive.com"), "OneDrive: leftovers alone are offered too");
+            // Like a library Explorer still uses: it can be moved, not deleted.
+            File.SetAttributes(held, FileAttributes.Normal);
+            using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.Read)) r = e.Apply(new List<Tweak> { t }, false);
+            Check(r.Count(Outcome.Failed) == 1 && r.Results[0].Error.Contains(@"%USERPROFILE%\AppData\OneDrive") && !r.Results[0].Error.Contains(pc.Profile), "OneDrive: says what is left, without the user's name: " + r.Results[0].Error);
+            // A library in use, like the one File Explorer keeps from OneDrive.
+            string library = Path.Combine(pc.Own, "FileSync.dll"); File.Copy(Path.Combine(Environment.SystemDirectory, "version.dll"), library);
+            IntPtr loaded = LoadLibrary(library); bool stuck = false; try { File.Delete(library); } catch (UnauthorizedAccessException) { stuck = true; }
+            r = e.Apply(new List<Tweak> { t }, false);
+            Check(loaded != IntPtr.Zero && stuck && !Directory.Exists(pc.Own) && Directory.GetFiles(pc.Trash).Length == 1, "OneDrive: a library in use is moved out of the way");
+            FreeLibrary(loaded);
+            Check(r.Count(Outcome.Done) == 1 && ran.Count == 0 && !e.Journal.Has("onedrive") && !Directory.Exists(Path.Combine(pc.Profile, "OneDrive")), "OneDrive: clearing leftovers runs nothing, promises no undo, and removes the empty folder");
+        }
+        {
+            OneDriveTweak.Pc pc = make("user"); ran.Clear(); pc.KnownFolders.Add(Path.Combine(pc.Profile, @"onedrive\Desktop"));
+            OneDriveTweak t = new OneDriveTweak(pc) { Id = "onedrive", Title = new Txt("OneDrive", "") };
+            Engine e = new Engine(NewJournal());
+            Check(t.Blocked() != null && e.Apply(new List<Tweak> { t }, false).Count(Outcome.Failed) == 1 && ran.Count == 0 && !e.Journal.Has("onedrive") && env("OneDrive") != null, "OneDrive: refuses while Desktop or Documents are inside it");
+            pc.KnownFolders[2] = pc.Profile + @"\OneDriveOld\Desktop";
+            Check(t.Blocked() == null, "OneDrive: a folder that only starts with the same name is another one");
+            pc.Run = (a, b, c) => ran.Add("nothing happens");
+            RunReport r = e.Apply(new List<Tweak> { t }, false);
+            Check(r.Count(Outcome.Failed) == 1 && env("OneDrive") != null && File.Exists(Path.Combine(pc.Own, "OneDrive.exe")) && Directory.Exists(pc.TempParent), "OneDrive: nothing is cleared when the uninstaller did not work");
+            string online = Path.Combine(pc.Profile, @"OneDrive\cloud.txt"); File.WriteAllText(online, "x"); File.WriteAllText(Path.Combine(pc.Profile, @"OneDrive\here.txt"), "x"); File.SetAttributes(online, FileAttributes.Offline);
+            int files, only; OneDriveTweak.Count(new[] { Path.Combine(pc.Profile, "OneDrive") }, 100, out files, out only);
+            Check(files == 2 && only == 1 && t.Warning().Contains("1 of the files"), "OneDrive: warns about files that are only online");
+            File.SetAttributes(Path.Combine(pc.Own, @"logs\a.log"), FileAttributes.Normal);
+            File.Delete(pc.Setups[0]);
+            Check(t.Warning().Contains("Undo will not work"), "OneDrive: says so when undo is impossible");
+        }
+        string edge = Path.Combine(dir, "msedge.exe"); File.WriteAllText(edge, "x");
+        Check(Catalogue.HasEdge(new[] { null, "", "\"" + edge + "\"" }) && !Catalogue.HasEdge(new[] { null, edge + "x" }), "Edge: found only when its program exists");
+        RegTweak absent = Reg("absent", "Absent", 1, false); absent.Present = () => false; Journal kept = NewJournal();
+        int hidden = Scan.Of(new Tweak[] { absent }, kept).Rows.Count; kept.Save("absent", absent.Capture());
+        Check(hidden == 0 && Scan.Of(new Tweak[] { absent }, kept).Rows.Count == 1, "a tweak for something this PC lacks is hidden, unless it can be undone");
     }
 
     static List<RestorePoint> Points()
@@ -826,7 +939,7 @@ static class Tests
         try
         {
             Txt.Italian = false;
-            if (part == "engine") { EngineTests(); FailureTests(); UnpluggedTests(); PlanTests(); NewTweakTests(); ToolTests(); TokenTests(); StartupTests(); PointTests(); GameTests(); }
+            if (part == "engine") { EngineTests(); FailureTests(); UnpluggedTests(); PlanTests(); NewTweakTests(); ToolTests(); TokenTests(); StartupTests(); PointTests(); GameTests(); OneDriveTests(); }
             else if (part == "scan") RealScan();
             else
             {

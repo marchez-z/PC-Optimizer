@@ -152,6 +152,11 @@ namespace PCOptimizer
                 new Txt("Edge no longer preloads when Windows starts or keeps running after you close it.", "Edge non si precarica più all'avvio di Windows e non resta attivo dopo la chiusura."),
                 new Txt("A bit of free memory. Useful mainly with 8 GB of RAM or less.", "Un po' di memoria libera. Utile soprattutto con 8 GB di RAM o meno."),
                 new Txt("Edge opens more slowly, and its extensions cannot send notifications while it is closed.", "Edge si apre più lentamente e le sue estensioni non inviano notifiche quando è chiuso."), none);
+            Add("onedrive", Worth.Comfort, "https://support.microsoft.com/en-us/office/turn-off-disable-or-uninstall-onedrive-f32a17ce-3336-40fe-9c38-6efb09f944b0",
+                new Txt("Runs Microsoft's own uninstaller, then clears OneDrive's settings, leftover folders and File Explorer entry. Windows' small OneDrive installer stays, so that Undo works.", "Avvia la disinstallazione ufficiale di Microsoft, poi elimina impostazioni, cartelle rimaste e voce in Esplora file. Resta il piccolo programma di installazione di Windows, che serve per Ripristina."),
+                new Txt("One less program in the background and at startup. Do not expect more FPS.", "Un programma in meno in background e all'avvio. Non aspettarti più FPS."),
+                new Txt("Files no longer sync or back up. Files that are only online do not open from this PC, only at onedrive.com. After Undo you must sign in again.", "I file non si sincronizzano più. Quelli solo online non si aprono da questo PC, ma solo su onedrive.com. Dopo Ripristina devi accedere di nuovo."),
+                new Txt("Microsoft says that uninstalling deletes no files, and that they stay available at onedrive.com.", "Microsoft dice che la disinstallazione non elimina file e che restano disponibili su onedrive.com."));
             Add("transparency", Worth.Comfort, null,
                 new Txt("Makes the taskbar, Start and windows solid instead of see-through.", "Rende la barra, Start e le finestre opache invece che trasparenti."),
                 new Txt("A smoother desktop on weak or built-in graphics. Nothing in full-screen games.", "Desktop più fluido con grafica debole o integrata. Nulla nei giochi a schermo intero."),

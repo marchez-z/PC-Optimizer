@@ -1,8 +1,8 @@
-# PC Optimizer (0.18, test version)
+# PC Optimizer (0.19, test version)
 
 Scans a Windows 11 PC, shows which gaming settings can be improved, and applies the level you choose with one button. English and Italian.
 
-**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.18/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.18/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
+**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.19/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.19/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
 
 ## Use it
 
@@ -21,7 +21,7 @@ Some Windows 11 PCs have Smart App Control on. It blocks every app that Microsof
 - **Ultra:** every performance setting. More heat, fewer visual effects.
 - **Custom:** tick settings one by one in the menu. Changing any tick by hand switches to Custom.
 
-Some things are never part of a level and are only changed if you tick them: Fast Startup, the controller button, web results, diagnostic data, the settings taken from Chris Titus, games and startup apps.
+Some things are never part of a level and are only changed if you tick them: Fast Startup, the controller button, web results, diagnostic data, uninstalling OneDrive, the settings taken from Chris Titus, games and startup apps.
 
 ## Tools
 
@@ -43,7 +43,7 @@ The app keeps its files in `%LOCALAPPDATA%\PCOptimizer`: `undo`, `history.txt`, 
 - **Input lag:** mouse acceleration, Sticky Keys popup, controller button, NVIDIA one-frame queue
 - **Power:** the PC Optimizer power plan (Windows' High performance, plus: drives never sleep, timers cannot wake the PC; screen and sleep times stay as they were), USB, PCI Express, power throttling
 - **Network and ping:** update sharing, Wi-Fi and wired power saving
-- **Lighter Windows:** End task, widgets, Edge in the background, transparency, animations, Fast Startup, folder discovery, classic right-click menu, motherboard programs (WPBT)
+- **Lighter Windows:** End task, widgets, Edge in the background (only shown when Edge is installed), uninstalling OneDrive, transparency, animations, Fast Startup, folder discovery, classic right-click menu, motherboard programs (WPBT)
 - **Privacy and ads:** suggested apps, tips and offers, advertising ID, web results, diagnostic data, telemetry service, activity history, app tracking, typing and voice data, feedback requests, location, AI in Notepad and Recall
 - **Games:** which ones always use the faster graphics card, only on PCs with two graphics cards. Finds games from Steam, Epic, GOG, Riot, Battlestate, Blizzard, EA, Rockstar and Ubisoft, and any other game Windows has seen running
 - **Startup apps:** classic programs and Microsoft Store apps, including the ones already off; antivirus, anti-cheat, hardware and cloud programs carry a warning
@@ -53,17 +53,26 @@ Update sharing, widgets, Edge, web results, diagnostic data, activity history an
 
 Newer Windows 11 versions protect the widgets setting: no app can change it, even with administrator permission. The app then skips it and opens the right Settings page under **Do it yourself** instead. It never switches that protection off.
 
+## Uninstalling OneDrive
+
+The only setting that uninstalls something, and never part of a level. It runs Microsoft's own uninstaller, then clears OneDrive's settings, leftover folders and File Explorer entry for this account.
+
+- **Your files are never deleted.** The OneDrive folder is removed only if it is empty. The app says beforehand how many files in it exist only online: those no longer open from the PC, only at onedrive.com.
+- It refuses while Desktop, Documents, Pictures, Videos or Music are inside OneDrive. Stop the folder backup in OneDrive's settings first.
+- **Undo** installs OneDrive again with the installer included in Windows, which is why that file stays. You have to sign in again. Leftovers of a OneDrive that was already uninstalled cannot be put back.
+- Other accounts on the same PC are not touched.
+
 ## What it never does
 
 - Turn off Defender, UAC, Windows Update or Memory Integrity.
-- Uninstall apps, stay running in the background, or go online by itself. Source links open in your browser when you press them. (An update button can be switched on, see below. It only connects when pressed.)
+- Uninstall apps (except OneDrive, if you tick it), delete personal files, stay running in the background, or go online by itself. Source links open in your browser when you press them. (An update button can be switched on, see below. It only connects when pressed.)
 - Change a PC managed by a company or school, or a Windows version it was not made for. There it only scans.
 
 ## Left out of Chris Titus' presets
 
 - Telling Defender never to send samples, and turning off error reports: less protection, and crashes are harder to solve.
 - Turning off SharedAccess (mobile hotspot) and other small services: they normally only run when needed.
-- Automatic clean-up, removing OneDrive, Copilot or other apps: these cannot be undone.
+- Automatic clean-up, removing Copilot or other apps: these cannot be undone.
 - "ConsumerFeatures": Microsoft does not support that policy on Windows Pro. "No suggested apps and ads" does the job.
 - The old Start menu layout: his own tool says it no longer works on newer Windows versions.
 - Hiding Microsoft Store search results: his guide says it may affect other Store functions.

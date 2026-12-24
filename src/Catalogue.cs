@@ -241,6 +241,16 @@ namespace PCOptimizer
 
         static RegValue Widgets() { return Machine(@"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 0); }
 
+        /// Where Edge's program can be: for everybody, for this account only, or where Windows says it is.
+        static IEnumerable<string> EdgePlaces()
+        {
+            const string exe = @"Microsoft\Edge\Application\msedge.exe", path = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe";
+            foreach (Environment.SpecialFolder f in new[] { Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.LocalApplicationData }) yield return Path.Combine(Environment.GetFolderPath(f), exe);
+            foreach (RegistryHive h in new[] { RegistryHive.LocalMachine, RegistryHive.CurrentUser }) yield return new RegValue { Hive = h, Path = path, Name = "" }.Read() as string;
+        }
+
+        public static bool HasEdge(IEnumerable<string> places) { return places.Any(p => !string.IsNullOrEmpty(p) && File.Exists(p.Trim('"'))); }
+
         static bool HasWidgets() { return Native.HasPackage("MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy"); }
 
         /// Windows' User Choice Protection Driver refuses this value to every app, administrator or not. We never switch the driver off.
@@ -359,7 +369,7 @@ namespace PCOptimizer
                 Title = new Txt("Widgets off", "Widget disattivati"),
                 Why = new Txt("Frees some memory. The news and weather panel disappears.", "Libera un po' di memoria. Il pannello con notizie e meteo scompare."),
                 Values = { Widgets() } });
-            list.Add(new RegTweak { Id = "edge-background", Section = Section.Lighter, Level = Level.Ultra, Admin = true,
+            list.Add(new RegTweak { Id = "edge-background", Section = Section.Lighter, Level = Level.Ultra, Admin = true, Present = () => HasEdge(EdgePlaces()),
                 Title = new Txt("Edge does not run in the background", "Edge non resta attivo in background"),
                 Why = new Txt("Frees some memory while Edge is closed. Edge opens a little slower and says it is managed by your organization.", "Libera un po' di memoria quando Edge è chiuso. Edge si apre un po' più lentamente e indica che è gestito dall'organizzazione."),
                 Values = { Machine(edge, "StartupBoostEnabled", 0), Machine(edge, "BackgroundModeEnabled", 0) } });
@@ -396,6 +406,9 @@ namespace PCOptimizer
 
             // ----- from Chris Titus' WinUtil (MIT licence): the parts of his presets that can be undone and lower no protection
             const string policies = @"SOFTWARE\Policies\Microsoft\Windows\";
+            list.Add(new OneDriveTweak(OneDriveTweak.ThisPc()) { Id = "onedrive", Section = Section.Lighter,
+                Title = new Txt("Uninstall OneDrive completely", "Disinstalla completamente OneDrive"),
+                Why = new Txt("Removes the program, its settings and its leftovers. Your files are never deleted. Undo installs it again.", "Rimuove il programma, le impostazioni e i residui. I tuoi file non vengono mai eliminati. Ripristina lo reinstalla.") });
             list.Add(new RegTweak { Id = "folder-discovery", Section = Section.Lighter, Restart = true,
                 Title = new Txt("Open large folders faster", "Apri più in fretta le cartelle grandi"),
                 Why = new Txt("File Explorer stops guessing whether a folder holds music, photos or videos.", "Esplora file non cerca più di capire se una cartella contiene musica, foto o video."),

@@ -46,6 +46,13 @@ namespace PCOptimizer
         public bool Admin, Restart;
         /// Why this PC should not use the tweak, or null when it can.
         public virtual string Blocked() { return null; }
+        /// Whether this PC has the thing it is about; null = every PC has it. If not, it is shown only while it can be undone.
+        public Func<bool> Present;
+        /// What to confirm before it is applied, or null.
+        public virtual string Warning() { return null; }
+        public bool Warns;
+        /// False when there would be nothing to put back.
+        public virtual bool CanUndo(Dictionary<string, string> saved) { return true; }
         public abstract bool IsOn();
         public abstract string Current();
         public abstract Dictionary<string, string> Capture();
@@ -430,7 +437,7 @@ namespace PCOptimizer
                     else if (e is DeclinedException) r.Outcome = Outcome.Declined;
                     else { r.Outcome = Outcome.Failed; r.Error = e != null ? e.Message : AdminError(t, flags) + Txt.T("Windows did not keep the change.", "Windows non ha mantenuto la modifica."); }
                     // Nothing changed after all: there is nothing to undo.
-                    if (r.Outcome != Outcome.Done) Forget(t, before[t.Id], earlier[t.Id]);
+                    if (r.Outcome != Outcome.Done || !t.CanUndo(before[t.Id])) Forget(t, before[t.Id], earlier[t.Id]);
                 }
                 catch (Exception x) { r.Outcome = Outcome.Failed; r.Error = x.Message; }
                 rep.Results.Add(r);
