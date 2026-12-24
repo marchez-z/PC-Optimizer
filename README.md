@@ -14,6 +14,12 @@ Scans a Windows 11 PC, shows which gaming settings can be improved, and applies 
 
 Some Windows 11 PCs have Smart App Control on. It blocks every app that Microsoft does not know yet and that has no digital signature, which includes this one for now. Windows [offers no exception for a single app](https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003). Please wait for a signed version: Smart App Control protects the whole PC, and the app never touches it.
 
+## What has been tested
+
+This is a test version. Besides about 240 automatic tests, version 0.20 runs on two real Windows 11 PCs, and restore points work on both. Removing OneDrive worked on one of them, with version 0.19.
+
+**Not tried on a real PC yet:** turning on System Protection where it is off, the new classic right-click menu, Undo of the OneDrive removal, laptops, PCs with only AMD or Intel graphics, games from Epic, GOG, Blizzard, EA, Rockstar and Ubisoft, and changing the power plan, the refresh rate or the NVIDIA settings. If something does not work, use **History > Copy report** and open an [issue](https://github.com/marchez-z/PC-Optimizer/issues).
+
 ## Levels
 
 - **Basic:** safe settings that suit any gaming PC.
