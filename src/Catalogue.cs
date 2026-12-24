@@ -152,6 +152,15 @@ namespace PCOptimizer
         }
     }
 
+    /// The same for an app from the Microsoft Store, which Windows keeps in another place: 2 and 4 mean it starts, 0, 1 and 3 that it does not.
+    public class StoreStartupTweak : StartupTweak
+    {
+        static bool Starts(int state) { return state == 2 || state == 4; }
+        public override bool IsOn() { object now = Values[0].Read(); return now is int && !Starts((int)now); }
+        public override string Blocked() { object now = Values[0].Read(); return now is int && ((int)now == 3 || (int)now == 4) ? Txt.T("Set by your organization.", "Impostata dalla tua organizzazione.") : null; }
+        protected override string Show(string value) { return value == "DWord:2" || value == "DWord:4" ? Txt.T("yes", "sì") : Txt.T("no", "no"); }
+    }
+
     public class Guide { public string Id; public Txt Title, Text; public string Status, Link; public Txt LinkText; public bool Attention; }
 
     public static class Hardware
@@ -226,6 +235,24 @@ namespace PCOptimizer
         static RegValue User(string path, string name, int target, object missing)
         {
             return new RegValue { Hive = RegistryHive.CurrentUser, Path = path, Name = name, Target = target, Default = missing };
+        }
+
+        static RegValue Widgets() { return Machine(@"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 0); }
+
+        static bool HasWidgets() { return Native.HasPackage("MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy"); }
+
+        /// Windows' User Choice Protection Driver refuses this value to every app, administrator or not. We never switch the driver off.
+        static bool WidgetsGuarded()
+        {
+            object start = Machine(@"SYSTEM\CurrentControlSet\Services\UCPD", "Start", 0).Read();
+            return start is int && (int)start != 4;
+        }
+
+        public static string WidgetsBlocked(bool installed, bool guarded, object now)
+        {
+            if (!installed) return Txt.T("Widgets are not installed on this PC, so there is nothing to turn off.", "I widget non sono installati su questo PC: non c'è nulla da disattivare.");
+            if (guarded && !(now is int && (int)now == 0)) return Txt.T("Windows does not let apps change this. To turn widgets off, open \"Do it yourself\" in the menu.", "Windows non permette alle app di cambiarlo. Per disattivare i widget apri \"Da fare a mano\" nel menu.");
+            return null;
         }
 
         static RegValue Machine(string path, string name, int target)
@@ -326,10 +353,10 @@ namespace PCOptimizer
                 Why = new Txt("Close a frozen game with a right-click on its taskbar icon.", "Chiudi un gioco bloccato con il tasto destro sulla sua icona."),
                 Values = { User(adv + @"\TaskbarDeveloperSettings", "TaskbarEndTask", 1, null) } });
             list.Add(new RegTweak { Id = "widgets", Section = Section.Lighter, Level = Level.Ultra, Admin = true, Restart = true,
-                BlockedBy = () => Native.HasPackage("MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy") ? null : Txt.T("Widgets are not installed on this PC, so there is nothing to turn off.", "I widget non sono installati su questo PC: non c'è nulla da disattivare."),
+                BlockedBy = () => WidgetsBlocked(HasWidgets(), WidgetsGuarded(), Widgets().Read()),
                 Title = new Txt("Widgets off", "Widget disattivati"),
                 Why = new Txt("Frees some memory. The news and weather panel disappears.", "Libera un po' di memoria. Il pannello con notizie e meteo scompare."),
-                Values = { Machine(@"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 0) } });
+                Values = { Widgets() } });
             list.Add(new RegTweak { Id = "edge-background", Section = Section.Lighter, Level = Level.Ultra, Admin = true,
                 Title = new Txt("Edge does not run in the background", "Edge non resta attivo in background"),
                 Why = new Txt("Frees some memory while Edge is closed. Edge opens a little slower and says it is managed by your organization.", "Libera un po' di memoria quando Edge è chiuso. Edge si apre un po' più lentamente e indica che è gestito dall'organizzazione."),
@@ -482,7 +509,9 @@ namespace PCOptimizer
             AddRun(list, RegistryHive.LocalMachine, @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "Run32");
             AddFolder(list, RegistryHive.CurrentUser, Environment.SpecialFolder.Startup);
             AddFolder(list, RegistryHive.LocalMachine, Environment.SpecialFolder.CommonStartup);
-            return list.OrderBy(t => t.Title.ToString(), StringComparer.OrdinalIgnoreCase).ToList();
+            try { AddStore(list); } catch (Exception) { } // the others are still worth showing
+            // First the ones that still start.
+            return list.OrderBy(t => t.IsOn()).ThenBy(t => t.Title.ToString(), StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         static readonly KeyValuePair<string, Txt>[] Cautions =
@@ -516,6 +545,43 @@ namespace PCOptimizer
                 Add(list, hive, "StartupFolder", Path.GetFileName(f), Path.GetFileNameWithoutExtension(f), f);
         }
 
+        static void AddStore(List<Tweak> list)
+        {
+            const string data = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
+            using (RegistryKey root = Registry.CurrentUser.OpenSubKey(data))
+                if (root != null) foreach (string family in root.GetSubKeyNames())
+                    using (RegistryKey app = root.OpenSubKey(family))
+                        if (app != null) foreach (string task in app.GetSubKeyNames())
+                            using (RegistryKey k = app.OpenSubKey(task))
+                            {
+                                if (k == null || !(k.GetValue("State") is int)) continue;
+                                string name = StoreName(family, task);
+                                if (name == null) continue;
+                                list.Add(new StoreStartupTweak { Id = "startup|store|" + family + "|" + task, Section = Section.Startup, Title = new Txt(name, name), Why = Caution(name + " " + family),
+                                    Command = Txt.T("Microsoft Store app", "App del Microsoft Store"),
+                                    Values = { new RegValue { Hive = RegistryHive.CurrentUser, Path = data + "\\" + family + "\\" + task, Name = "State", Target = 1 } } });
+                            }
+        }
+
+        /// What to call a Store app that can start with Windows, or null when the app is gone or no longer has this startup entry.
+        static string StoreName(string family, string task)
+        {
+            string package = Native.PackageName(family);
+            if (package == null) return null;
+            string plain = family.Split('_')[0], own = null;
+            plain = plain.Substring(plain.LastIndexOf('.') + 1);
+            try
+            {
+                System.Xml.Linq.XDocument manifest = System.Xml.Linq.XDocument.Load(Path.Combine(Native.PackageFolder(package), "AppxManifest.xml"));
+                System.Xml.Linq.XElement entry = manifest.Descendants().FirstOrDefault(e => e.Name.LocalName == "StartupTask" && (string)e.Attribute("TaskId") == task);
+                if (entry == null) return null;
+                own = (string)entry.Attribute("DisplayName");
+                if (own != null && own.StartsWith("ms-resource:", StringComparison.OrdinalIgnoreCase)) own = Native.PackageText(package, own);
+            }
+            catch (Exception) { } // unreadable: show it under its plain name
+            return string.IsNullOrWhiteSpace(own) ? plain : own;
+        }
+
         static void Add(List<Tweak> list, RegistryHive hive, string approved, string name, string label, string command)
         {
             list.Add(new StartupTweak { Id = "startup|" + hive + "|" + approved + "|" + name, Section = Section.Startup, Admin = hive == RegistryHive.LocalMachine,
@@ -541,6 +607,11 @@ namespace PCOptimizer
                 Text = new Txt("Set 1000 Hz in your mouse software. That is a report every 1 ms, against 8 ms at 125 Hz.", "Imposta 1000 Hz nel software del mouse: un segnale ogni 1 ms, contro 8 ms a 125 Hz.") });
             g.Add(new Guide { Id = "guide-rebar", Title = new Txt("Resizable BAR", "Resizable BAR"), Status = "BIOS",
                 Text = new Txt("Enable \"Resizable BAR\" and \"Above 4G Decoding\" in the BIOS if your graphics card supports them.", "Attiva \"Resizable BAR\" e \"Above 4G Decoding\" nel BIOS se la scheda video li supporta.") });
+
+            if (HasWidgets() && WidgetsGuarded())
+                g.Add(new Guide { Id = "guide-widgets", Title = new Txt("Widgets", "Widget"),
+                    Link = "ms-settings:taskbar", LinkText = new Txt("Open Taskbar settings", "Apri impostazioni barra"),
+                    Text = new Txt("Turn off \"Widgets\" on the page that opens. Windows does not let apps do this for you.", "Disattiva \"Widget\" nella pagina che si apre. Windows non permette alle app di farlo al posto tuo.") });
 
             g.Add(new Guide { Id = "guide-cleanup", Title = new Txt("Free up disk space", "Libera spazio su disco"),
                 Link = "ms-settings:storagerecommendations", LinkText = new Txt("Open Storage", "Apri Archiviazione"),

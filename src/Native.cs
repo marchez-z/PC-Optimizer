@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace PCOptimizer
 {
@@ -164,6 +165,45 @@ namespace PCOptimizer
             uint count = 0, length = 0;
             try { return GetPackagesByPackageFamily(family, ref count, IntPtr.Zero, ref length, IntPtr.Zero) != 0 || count > 0; }
             catch (EntryPointNotFoundException) { return true; }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetPackagesByPackageFamily")]
+        static extern int ReadPackagesByFamily(string family, ref uint count, [Out] IntPtr[] names, ref uint length, IntPtr buffer);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetPackagePathByFullName(string name, ref uint length, StringBuilder path);
+        [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+        static extern int SHLoadIndirectString(string source, StringBuilder text, uint size, IntPtr reserved);
+
+        /// The full name of an installed Store app, or null when this account does not have it.
+        public static string PackageName(string family)
+        {
+            uint count = 0, length = 0;
+            GetPackagesByPackageFamily(family, ref count, IntPtr.Zero, ref length, IntPtr.Zero);
+            if (count == 0 || length == 0) return null;
+            IntPtr buffer = Marshal.AllocHGlobal((int)length * 2);
+            try
+            {
+                IntPtr[] names = new IntPtr[count];
+                return ReadPackagesByFamily(family, ref count, names, ref length, buffer) == 0 && count > 0 ? Marshal.PtrToStringUni(names[0]) : null;
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+
+        public static string PackageFolder(string name)
+        {
+            uint length = 1024;
+            StringBuilder path = new StringBuilder((int)length);
+            return GetPackagePathByFullName(name, ref length, path) == 0 ? path.ToString() : null;
+        }
+
+        /// A text kept inside a Store app ("ms-resource:AppName"), or null.
+        public static string PackageText(string package, string resource)
+        {
+            string key = resource.Substring("ms-resource:".Length).TrimStart('/');
+            StringBuilder text = new StringBuilder(512);
+            foreach (string at in new[] { "Resources/" + key, key })
+                if (SHLoadIndirectString("@{" + package + "?ms-resource://" + package.Split('_')[0] + "/" + at + "}", text, 512, IntPtr.Zero) == 0 && text.Length > 0) return text.ToString();
+            return null;
         }
 
         public static bool HasBattery()

@@ -274,6 +274,11 @@ namespace PCOptimizer
                 new Txt("A few percent more FPS on average. Much more in a few games. Very important for Intel Arc cards.", "Qualche punto percentuale di FPS in più in media, molto di più in alcuni giochi. Molto importante per le schede Intel Arc."),
                 new Txt("A few games run slightly slower. Windows must start in UEFI mode, or it may not start.", "Alcuni giochi vanno leggermente più lenti. Windows deve avviarsi in modalità UEFI, altrimenti potrebbe non partire."),
                 new Txt("Tests from 2021 found about 2 to 4% on average, with big differences between games.", "I test del 2021 hanno trovato in media circa il 2-4%, con grandi differenze tra i giochi."));
+            Add("guide-widgets", Worth.Comfort, null,
+                new Txt("Hides the weather and news button on the taskbar.", "Nasconde il pulsante con meteo e notizie sulla barra."),
+                new Txt("A cleaner taskbar. It works at once, without a restart.", "Una barra più pulita. Funziona subito, senza riavvio."),
+                new Txt("No weather or news on the taskbar. The same switch brings them back.", "Niente meteo né notizie sulla barra. Lo stesso interruttore li riattiva."),
+                new Txt("Newer Windows 11 versions protect this switch, so tweaking apps can no longer change it.", "Le versioni più recenti di Windows 11 proteggono questo interruttore: le app di ottimizzazione non possono più cambiarlo."));
             Add("guide-cleanup", Worth.Comfort, titus,
                 new Txt("Opens the Windows page that finds temporary files, old updates and large unused files.", "Apre la pagina di Windows che trova file temporanei, vecchi aggiornamenti e file grandi non usati."),
                 new Txt("More free space. FPS changes only if the disk was almost full.", "Più spazio libero. Gli FPS cambiano solo se il disco era quasi pieno."),

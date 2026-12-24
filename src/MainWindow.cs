@@ -40,8 +40,6 @@ namespace PCOptimizer
                 Row r = new Row { Tweak = t, HasUndo = journal.Has(t.Id) };
                 try { r.Blocked = t.Blocked(); r.On = t.IsOn(); r.Current = t.Current(); if (r.HasUndo) r.Proof = t.Proof(journal.Load(t.Id), t.Capture()); }
                 catch (Exception e) { r.Blocked = Txt.T("Could not be read: ", "Lettura non riuscita: ") + e.Message; }
-                // Startup entries somebody already turned off are not worth a line.
-                if (t.Section == Section.Startup && r.On && !r.HasUndo) continue;
                 s.Rows.Add(r);
             }
             return s;
@@ -81,7 +79,7 @@ namespace PCOptimizer
             new Info { Section = Section.Lighter, Icon = "\uEA99", Title = new Txt("Lighter Windows", "Windows più leggero"), Note = new Txt("Less running in the background. Little or no FPS gain.", "Meno attività in background. Guadagno di FPS minimo o nullo.") },
             new Info { Section = Section.Privacy, Icon = "\uEA18", Title = new Txt("Privacy and ads", "Privacy e pubblicità"), Note = new Txt("Fewer ads and less data sent. No FPS gain.", "Meno pubblicità e meno dati inviati. Nessun guadagno di FPS.") },
             new Info { Section = Section.Games, Icon = "\uE7FC", Title = new Txt("Games", "Giochi"), Note = new Txt("This PC has two graphics cards. Tick games that must always use the faster one.", "Questo PC ha due schede video. Seleziona i giochi che devono usare sempre la più potente.") },
-            new Info { Section = Section.Startup, Icon = "\uE768", Title = new Txt("Startup apps", "App all'avvio"), Note = new Txt("Tick the ones that should stop starting with Windows. They stay installed.", "Seleziona quelle che non devono avviarsi con Windows. Restano installate.") }
+            new Info { Section = Section.Startup, Icon = "\uE768", Title = new Txt("Startup apps", "App all'avvio"), Note = new Txt("Tick the ones that should stop starting with Windows. They stay installed. The ones already off are at the end.", "Seleziona quelle che non devono avviarsi con Windows. Restano installate. Quelle già disattivate sono in fondo.") }
         };
 
         public readonly Window Window;
@@ -114,6 +112,12 @@ namespace PCOptimizer
         public Func<string> PickOpen = () => { OpenFileDialog d = new OpenFileDialog { Filter = ProfileFilter }; return d.ShowDialog() == true ? d.FileName : null; };
         public Func<string> PickSave = () => { SaveFileDialog d = new SaveFileDialog { Filter = ProfileFilter, FileName = Txt.T("My profile", "Il mio profilo") }; return d.ShowDialog() == true ? d.FileName : null; };
         public Func<string, string, string, bool> Question;
+        /// Asked at every Apply: a restore point first? True, false, or null for "do not apply".
+        public Func<bool?> AskPoint;
+        /// Asks for permission and returns Windows' restore points, or null when declined.
+        public Func<List<RestorePoint>> LoadPoints;
+        public Action<string> OpenTool = exe => Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, exe)) { UseShellExecute = true });
+        List<RestorePoint> points;
         // Without /f: Windows still lets programs ask about unsaved work.
         public Action RestartPc = () => Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/r /t 0") { UseShellExecute = false, CreateNoWindow = true });
         public Action<string> OpenPage = page => Process.Start(new ProcessStartInfo(page) { UseShellExecute = true });
@@ -130,7 +134,9 @@ namespace PCOptimizer
         public MainWindow(Engine engine, Func<Scan> scanner, Settings memory = null)
         {
             this.engine = engine;
+            LoadPoints = () => RestorePoints.Load(engine);
             this.memory = memory;
+            AskPoint = AskRestorePoint;
             Question = (text, yes, no) => Ask(left => text, 0, yes, no);
             if (memory != null) { level = memory.Level; remembered = new HashSet<string>(memory.Now.Ticked ?? new List<string>()); }
             this.scanner = scanner;
@@ -156,7 +162,6 @@ namespace PCOptimizer
             };
             engine.Progress = (text, done, total) => Window.Dispatcher.BeginInvoke(new Action(() => ShowStep(text, done, total)));
             Find<Button>("Clear").Click += (s, e) => Clear();
-            Find<CheckBox>("Restore").Click += (s, e) => Count();
             Find<Button>("UndoAll").Click += async (s, e) =>
             {
                 List<Tweak> all = scan.Rows.Where(r => r.HasUndo).Select(r => r.Tweak).ToList();
@@ -195,7 +200,6 @@ namespace PCOptimizer
             update.Visibility = Updates.Address == "" ? Visibility.Collapsed : Visibility.Visible;
             Find<Button>("Clear").Content = Txt.T("Clear", "Deseleziona");
             Find<Button>("UndoAll").Content = Txt.T("Undo everything", "Ripristina tutto");
-            Find<CheckBox>("Restore").Content = Txt.T("Create a Windows restore point first", "Crea un punto di ripristino Windows");
             Version v = Assembly.GetExecutingAssembly().GetName().Version;
             Find<TextBlock>("Version").Text = Txt.T("Test version ", "Versione di prova ") + v.Major + "." + v.Minor;
             Count();
@@ -322,10 +326,11 @@ namespace PCOptimizer
 
         async Task ApplyThese(List<Tweak> chosen)
         {
-            bool point = Find<CheckBox>("Restore").IsChecked == true;
+            bool? point = AskPoint();
+            if (point == null) return;
             Say(null, null);
             Working(Txt.T("Applying your settings", "Applico le impostazioni"), "");
-            await Run(() => engine.Apply(chosen, point), false);
+            await Run(() => engine.Apply(chosen, point.Value), false);
         }
 
         async Task Undo(List<Tweak> tweaks)
@@ -349,6 +354,7 @@ namespace PCOptimizer
                 // What was just undone must not be ticked again, by the level or from before.
                 if (undo) { level = Level.Extra; foreach (Result r in rep.Results) boxes[r.Tweak.Id].IsChecked = false; }
             }
+            points = null; // there may be a new one
             await Refresh();
             if (error != null) Say(Txt.T("Something went wrong: ", "Qualcosa è andato storto: ") + error, Bad);
             else Say(Describe(rep, undo), rep.Count(Outcome.Failed) > 0 ? Bad : rep.Cancelled || rep.RestoreFailed ? Warn : Good);
@@ -362,6 +368,7 @@ namespace PCOptimizer
             if (rep.Count(Outcome.Declined) > 0) s.Add(Txt.T("The refresh rate was put back.", "La frequenza del monitor è stata ripristinata."));
             foreach (Result r in rep.Results.Where(x => x.Outcome == Outcome.Failed)) s.Add(Txt.T("Failed: ", "Non riuscito: ") + r.Tweak.Title + " (" + r.Error + ")");
             if (rep.RestoreFailed) s.Add(Txt.T("Windows could not create a restore point (System Protection may be off). The app's Undo buttons still work: they do not use it.", "Windows non ha creato il punto di ripristino (forse Protezione sistema è disattivata). I pulsanti Ripristina dell'app funzionano comunque: non usano quel punto."));
+            if (rep.RestoreMade) s.Add(Txt.T("Windows created a restore point first.", "Prima Windows ha creato un punto di ripristino."));
             if (rep.RestoreRecent) s.Add(Txt.T("Windows kept your restore point from the last 24 hours.", "Windows ha mantenuto il punto di ripristino delle ultime 24 ore."));
             if (rep.NeedsRestart) s.Add(Txt.T("Restart the PC to finish.", "Riavvia il PC per completare."));
             return string.Join(" ", s);
@@ -470,6 +477,7 @@ namespace PCOptimizer
             tools.Margin = new Thickness(13, 14, 0, 6);
             Find<StackPanel>("Nav").Children.Add(tools);
             Page("history", "\uE81C", Txt.T("History", "Cronologia"), HistoryPage(), null);
+            Page("points", "\uE74E", Txt.T("Restore points", "Punti di ripristino"), PointsPage(), null);
             Page("profiles", "\uE72D", Txt.T("Profiles", "Profili"), ProfilesPage(), null);
         }
 
@@ -478,7 +486,7 @@ namespace PCOptimizer
             Group group = new Group();
             string title = Txt.T("Do it yourself", "Da fare a mano");
             StackPanel list = new StackPanel();
-            list.Children.Add(Header(title, Txt.T("These are set in the BIOS, in games or in Windows Security.", "Si impostano nel BIOS, nei giochi o in Sicurezza di Windows."), null));
+            list.Children.Add(Header(title, Txt.T("These are set in the BIOS, in games or in Windows.", "Si impostano nel BIOS, nei giochi o in Windows."), null));
             foreach (Guide g in scan.Guides) group.Add(list, GuideRow(g), g.Title, g.Text);
             group.Page = list;
             groups.Add(group);
@@ -541,7 +549,7 @@ namespace PCOptimizer
             UniformGrid levels = new UniformGrid { Rows = 1, Margin = new Thickness(-7, 0, -7, 0) };
             LevelCard(levels, Level.Basic, "\uE930", Txt.T("Safe settings that suit any gaming PC. Start here.", "Impostazioni sicure per ogni PC da gioco. Inizia da qui."));
             LevelCard(levels, Level.Advanced, "\uEC4A", Txt.T("Basic, plus lower input lag and faster response. Uses more power.", "Base, più meno input lag e risposta più rapida. Consuma di più."));
-            LevelCard(levels, Level.Ultra, "\uE945", Txt.T("Every performance setting. More heat, fewer visual effects, no widgets.", "Tutto per le prestazioni. Più calore, meno effetti visivi, niente widget."));
+            LevelCard(levels, Level.Ultra, "\uE945", Txt.T("Every performance setting. More heat, fewer visual effects.", "Tutto per le prestazioni. Più calore, meno effetti visivi."));
             LevelCard(levels, Level.Extra, "\uE70F", Txt.T("Tick exactly what you want, one by one, in the menu.", "Seleziona solo quello che vuoi, voce per voce, dal menu."));
             p.Children.Add(levels);
 
@@ -626,7 +634,8 @@ namespace PCOptimizer
                 // Said before pressing Apply, so neither the Windows prompt nor the restart comes as a surprise.
                 int restart = chosen.Count(t => t.Restart);
                 List<string> notes = new List<string>();
-                if (chosen.Any(t => t.Admin) || Find<CheckBox>("Restore").IsChecked == true) notes.Add(Txt.T("Windows will ask for administrator permission.", "Windows chiederà il permesso di amministratore."));
+                notes.Add(chosen.Any(t => t.Admin) ? Txt.T("Windows will ask for administrator permission.", "Windows chiederà il permesso di amministratore.")
+                    : Txt.T("Windows will ask for administrator permission only if you want a restore point.", "Windows chiederà il permesso di amministratore solo se vuoi un punto di ripristino."));
                 if (restart > 0) notes.Add(restart == 1 ? Txt.T("1 of these starts working after a restart.", "1 di queste funziona solo dopo un riavvio.") : restart + Txt.T(" of these start working after a restart.", " di queste funzionano solo dopo un riavvio."));
                 if (notes.Count > 0)
                 {
@@ -715,14 +724,15 @@ namespace PCOptimizer
                 words.Children.Add(s);
             }
             CheckBox box = new CheckBox { Content = words, IsEnabled = CanPick(r), Tag = r.On ? "active" : null };
-            AutomationProperties.SetName(box, t.Title + (r.On ? Txt.T(", active", ", attivo") : ""));
+            AutomationProperties.SetName(box, t.Title + (!r.On ? "" : t.Section == Section.Startup ? Txt.T(", does not start with Windows", ", non si avvia con Windows") : Txt.T(", active", ", attivo")));
             AutomationProperties.SetHelpText(box, t.Why + " " + state);
             box.Checked += (s, e) => OnTick();
             box.Unchecked += (s, e) => OnTick();
             boxes[t.Id] = box;
 
             StackPanel side = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0) };
-            string badge = r.HasUndo ? (r.On ? Txt.T("Active, set by this app", "Attivo, impostato dall'app") : Txt.T("No longer active", "Non più attivo")) : r.On ? Txt.T("Active", "Attivo") : r.Blocked != null ? Txt.T("Skip", "Da saltare") : t.Section == Section.Startup || t.Section == Section.Games ? "" : t.Level == Level.Extra ? Txt.T("Extra", "Extra") : LevelName(t.Level);
+            bool starts = t.Section == Section.Startup;
+            string badge = starts && r.On ? (r.HasUndo ? Txt.T("Turned off by this app", "Disattivata dall'app") : Txt.T("Already off", "Già disattivata")) : starts && r.HasUndo ? Txt.T("Starts again", "Si avvia di nuovo") : r.HasUndo ? (r.On ? Txt.T("Active, set by this app", "Attivo, impostato dall'app") : Txt.T("No longer active", "Non più attivo")) : r.On ? Txt.T("Active", "Attivo") : r.Blocked != null ? Txt.T("Skip", "Da saltare") : t.Section == Section.Startup || t.Section == Section.Games ? "" : t.Level == Level.Extra ? Txt.T("Extra", "Extra") : LevelName(t.Level);
             if (badge != "") side.Children.Add(Pill(badge, r.On ? Good : r.HasUndo || r.Blocked != null ? Warn : Accent));
             List<string> needs = new List<string>();
             if (t.Admin) needs.Add(Txt.T("Needs administrator", "Serve amministratore"));
@@ -942,6 +952,65 @@ namespace PCOptimizer
             return p;
         }
 
+        UIElement PointsPage()
+        {
+            StackPanel p = new StackPanel();
+            p.Children.Add(Header(Txt.T("Restore points", "Punti di ripristino"), Txt.T("Windows' own way back, for when Undo in this app is not enough. The app never deletes any.", "Il modo di Windows per tornare indietro, se Ripristina in questa app non basta. L'app non ne elimina mai."), null));
+
+            StackPanel show = new StackPanel();
+            show.Children.Add(Text(Txt.T("See them all", "Vedi l'elenco"), White, 15, true));
+            show.Children.Add(Text(Txt.T("Windows shows them only to an administrator, so it asks for your permission. Nothing is changed.", "Windows li mostra solo a un amministratore, quindi chiede il permesso. Non viene modificato nulla."), Soft, 13));
+            Button list = new Button { Content = points == null ? Txt.T("Show the list", "Mostra l'elenco") : Txt.T("Read again", "Leggi di nuovo"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0), Tag = "points" };
+            list.Click += async (s, e) => await ShowPoints();
+            p.Children.Add(Card(show, list));
+
+            StackPanel back = new StackPanel();
+            back.Children.Add(Text(Txt.T("Go back to one", "Torna a uno di questi"), White, 15, true));
+            back.Children.Add(Text(Txt.T("Opens System Restore, where you choose one. Programs and drivers installed since then are removed; your files stay.", "Apre Ripristino configurazione di sistema, dove ne scegli uno. I programmi e i driver installati dopo vengono rimossi; i tuoi file restano."), Soft, 13));
+            Button open = new Button { Content = Txt.T("Open System Restore", "Apri Ripristino di sistema"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0), Tag = "rstrui.exe" };
+            open.Click += (s, e) => Tool("rstrui.exe");
+            p.Children.Add(Card(back, open));
+            if (points == null) return p;
+
+            if (points.Count == 0)
+            {
+                StackPanel none = new StackPanel();
+                none.Children.Add(Text(Txt.T("There are none", "Non ce ne sono"), White, 15, true));
+                none.Children.Add(Text(Txt.T("System Protection may be off. You can turn it on for drive C: in the window that opens.", "Protezione sistema potrebbe essere disattivata. Puoi attivarla per l'unità C: nella finestra che si apre."), Soft, 13));
+                Button on = new Button { Content = Txt.T("Open System Protection", "Apri Protezione sistema"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0), Tag = "protection" };
+                on.Click += (s, e) => Tool("SystemPropertiesProtection.exe");
+                p.Children.Add(Card(none, on));
+                return p;
+            }
+            p.Children.Add(Subtitle(Txt.T("On this PC (", "Su questo PC (") + points.Count + ")"));
+            foreach (RestorePoint r in points)
+            {
+                StackPanel words = new StackPanel();
+                words.Children.Add(Text(string.IsNullOrWhiteSpace(r.Name) ? Txt.T("No name", "Senza nome") : r.Name, White, 14.5, true));
+                words.Children.Add(Text(new DateTime(r.Ticks, DateTimeKind.Utc).ToLocalTime().ToString("f") + "  \u00B7  " + r.Kind(), Soft, 13));
+                p.Children.Add(Card(words, r.Ours ? (UIElement)Pill(Txt.T("Made by this app", "Creato dall'app"), Good) : new StackPanel()));
+            }
+            return p;
+        }
+
+        void Tool(string exe) { try { OpenTool(exe); } catch (Exception x) { Say(Txt.T("Could not open it: ", "Apertura non riuscita: ") + x.Message, Bad); } }
+
+        async Task ShowPoints()
+        {
+            SetBusy(true);
+            Say(Txt.T("Waiting for your permission...", "In attesa del tuo permesso..."), Soft);
+            try
+            {
+                List<RestorePoint> now = await Task.Run(LoadPoints);
+                if (now != null) points = now;
+                Say(now == null ? Txt.T("You declined, so the list was not read.", "Hai rifiutato, quindi l'elenco non è stato letto.") : null, Warn);
+            }
+            catch (Exception x) { Say(Txt.T("Could not read the restore points: ", "Lettura dei punti di ripristino non riuscita: ") + x.Message, Bad); }
+            finally { SetBusy(false); }
+            pages["points"] = PointsPage();
+            if (page == "points") Show("points");
+        }
+
         UIElement ProfilesPage()
         {
             StackPanel p = new StackPanel();
@@ -1051,29 +1120,43 @@ namespace PCOptimizer
         }
 
         /// A question in the app's own style. With a time limit, running out means no.
-        bool Ask(Func<int, string> message, int seconds, string yesText, string noText)
+        bool? AskRestorePoint()
         {
-            int left = seconds;
-            bool agreed = false;
-            Window d = new Window { Owner = Window.IsVisible ? Window : null, Title = "PC Optimizer", SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize, Topmost = seconds > 0,
+            int answer = Choose(left => Txt.T("Create a Windows restore point before applying?\n\nIt lets you take Windows back to how it is now, even without this app. It can take a minute, and Windows asks for administrator permission.",
+                "Creare un punto di ripristino Windows prima di applicare?\n\nPermette di riportare Windows a com'è adesso, anche senza questa app. Può richiedere un minuto e Windows chiede il permesso di amministratore."), 0, 0,
+                Txt.T("Create and apply", "Crea e applica"), Txt.T("Apply without it", "Applica senza"), Txt.T("Cancel", "Annulla"));
+            return answer == 0 ? true : answer == 1 ? false : (bool?)null;
+        }
+
+        bool Ask(Func<int, string> message, int seconds, string yesText, string noText) { return Choose(message, seconds, 1, yesText, noText) == 0; }
+
+        /// Which button was pressed. The last one is also what Esc, the X and running out of time mean.
+        int Choose(Func<int, string> message, int seconds, int focus, params string[] labels)
+        {
+            int left = seconds, answer = labels.Length - 1;
+            Window d = new Window { Owner = Window.IsVisible ? Window : null, Title = "PC Optimizer", ShowActivated = Window.ShowActivated, SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize, Topmost = seconds > 0,
                 WindowStartupLocation = seconds > 0 ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner, Background = Window.Background, Foreground = Window.Foreground, FontFamily = Window.FontFamily, FontSize = 14 };
             d.Resources.MergedDictionaries.Add(Window.Resources);
             TextBlock text = new TextBlock { Text = message(left), TextWrapping = TextWrapping.Wrap, MaxWidth = 380 };
             AutomationProperties.SetName(d, message(left));
             d.SourceInitialized += (s, e) => DarkTitleBar(d);
-            Button yes = new Button { Content = yesText, Style = (Style)Window.FindResource("Primary"), FontSize = 14, Padding = new Thickness(20, 8, 20, 8) };
-            Button no = new Button { Content = noText, Margin = new Thickness(12, 0, 0, 0), IsCancel = true };
-            yes.Click += (s, e) => { agreed = true; d.Close(); };
-            no.Click += (s, e) => d.Close();
-            d.Loaded += (s, e) => no.Focus();
-            StackPanel buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0), Children = { yes, no } };
+            StackPanel buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int which = i;
+                Button b = i == 0 ? new Button { Content = labels[i], Style = (Style)Window.FindResource("Primary"), FontSize = 14, Padding = new Thickness(20, 8, 20, 8) }
+                    : new Button { Content = labels[i], Margin = new Thickness(12, 0, 0, 0), IsCancel = i == labels.Length - 1 };
+                b.Click += (s, e) => { answer = which; d.Close(); };
+                buttons.Children.Add(b);
+            }
+            d.Loaded += (s, e) => buttons.Children[focus].Focus();
             d.Content = new StackPanel { Margin = new Thickness(24), Children = { text, buttons } };
             DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             timer.Tick += (s, e) => { left--; if (left <= 0) d.Close(); else text.Text = message(left); };
             if (seconds > 0) timer.Start();
             d.ShowDialog();
             timer.Stop();
-            return agreed;
+            return answer;
         }
     }
 }

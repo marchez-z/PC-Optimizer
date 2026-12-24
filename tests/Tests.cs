@@ -103,7 +103,7 @@ static class Tests
         Engine e2 = new Engine(NewJournal());
         e2.Elevate = j => Engine.Execute(j, new List<Tweak> { denied });
         r = e2.Apply(new List<Tweak> { denied }, false);
-        Check(r.Results[0].Outcome == Outcome.Failed && r.Results[0].Error.Contains("Windows error 5"), "an administrator failure reports the Windows error");
+        Check(r.Results[0].Outcome == Outcome.Failed && r.Results[0].Error.Contains("Windows error 5 (access denied)"), "an administrator failure reports the Windows error");
         string log = File.ReadAllText(e2.LogFile);
         Check(log.Contains("Failed\tdenied") && log.Contains("Windows error 5"), "history records failures");
         List<History.Entry> h = History.Read(e2.LogFile);
@@ -113,6 +113,7 @@ static class Tests
         RegTweak blocked = Reg("bl", "BL", 1, false); blocked.BlockedBy = () => "no";
         Check(e.Apply(new List<Tweak> { blocked }, false).Count(Outcome.Failed) == 1 && Get("BL") == null, "blocked tweak is never applied");
         Check(!Native.HasPackage("PCOptimizer.NotThere_cw5n1h2txyewy") && Native.HasPackage("Microsoft.WindowsStore_8wekyb3d8bbwe") && Native.HasPackage("not a family name"), "a missing Windows component is noticed, an unclear answer is not");
+        Check(Catalogue.WidgetsBlocked(false, true, null).Contains("not installed") && Catalogue.WidgetsBlocked(true, true, null).Contains("Do it yourself") && Catalogue.WidgetsBlocked(true, true, 1) != null && Catalogue.WidgetsBlocked(true, true, 0) == null && Catalogue.WidgetsBlocked(true, false, null) == null, "widgets: skipped where Windows guards them, offered where it does not");
     }
 
     static bool Throws_(Action a) { try { a(); return false; } catch (Exception) { return true; } }
@@ -381,6 +382,14 @@ static class Tests
         Check(t.IsOn() && ((byte[])Get("APP")).Length == 12, "startup entry disabled");
         e.Undo(new List<Tweak> { t });
         Check(((byte[])Get("APP")).SequenceEqual(on), "startup entry restored");
+        StoreStartupTweak st = new StoreStartupTweak { Id = "st", Title = new Txt("st", "st"), Command = "x", Values = { new RegValue { Hive = RegistryHive.CurrentUser, Path = Scratch, Name = "State", Target = 1 } } };
+        Func<int, bool> off = v => { Put("State", v, RegistryValueKind.DWord); return st.IsOn(); };
+        Check(off(0) && off(1) && off(3) && !off(4) && st.Blocked() != null && !off(2) && st.Blocked() == null, "Store app: its startup state is read right");
+        RunReport sr = e.Apply(new List<Tweak> { st }, false);
+        Check(st.IsOn() && (int)Get("State") == 1 && sr.Results[0].Proof == "Starts with Windows: yes → no", "Store app no longer starts");
+        e.Undo(new List<Tweak> { st });
+        Check((int)Get("State") == 2, "Store app starts again after undo");
+        Check(Native.PackageName("PCOptimizer.NotThere_cw5n1h2txyewy") == null && Native.PackageFolder(Native.PackageName("Microsoft.WindowsStore_8wekyb3d8bbwe")).Contains("WindowsStore"), "Store app: found by its family name");
         Func<string, string> care = p => Catalogue.Caution(p).ToString().Split(' ')[0];
         Check(care(@"Riot Vanguard C:\Program Files\Riot Vanguard\vgtray.exe") == "Better" && care(@"RtkAudUService C:\Windows\RtkAudUService64.exe") == "Runs" && care(@"OneDrive C:\x\OneDrive.exe") == "Your"
             && new[] { "Discord Update.exe", "Steam steam.exe", "RiotClient RiotClientServices.exe", "Spotify", "Reset helper.exe" }.All(p => care(p) == ""), "startup: antivirus, hardware and cloud programs carry a warning, others do not");
@@ -432,7 +441,7 @@ static class Tests
         Console.WriteLine("  startup entries: " + s.Rows.Count(r => r.Tweak.Section == Section.Startup) + ", games: " + s.Rows.Count(r => r.Tweak.Section == Section.Games) + "\n");
     }
 
-    static void Shot(Window w, string file, int height)
+    static void Shot(Window w, string file, double height)
     {
         w.Height = height; w.UpdateLayout();
         w.Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.ApplicationIdle);
@@ -495,7 +504,7 @@ static class Tests
         Func<string> chosen = () => string.Join(",", m.Ticked().Select(x => x.Id));
         Func<int> level = () => cards().FindIndex(c => c.IsChecked == true);
         Check((string)apply.Content == "Apply (2)" && undo.Visibility != Visibility.Visible && level() == 0, "window: starts on Basic, with its settings ticked");
-        Check(nav.Children.OfType<RadioButton>().Count() == 6, "window: Home, one page per section with content, and the tools");
+        Check(nav.Children.OfType<RadioButton>().Count() == 7, "window: Home, one page per section with content, and the tools");
         Click(cards()[1]);
         Check(chosen() == "one,two,mid" && level() == 1, "window: Advanced adds its settings to Basic");
         Click(cards()[2]);
@@ -512,11 +521,30 @@ static class Tests
         Click((Button)m.Window.FindName("Clear"));
         Check(chosen() == "" && level() == 3 && !apply.IsEnabled, "window: Clear unticks everything");
         Click(cards()[0]);
-        Click(apply);
+        // The real question, answered by its own buttons.
+        int asks = 0;
+        Action<int> answerWith = which =>
+        {
+            DispatcherTimer t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            t.Tick += (s1, e1) =>
+            {
+                Window d = m.Window.OwnedWindows.Cast<Window>().FirstOrDefault();
+                if (d == null || !d.IsLoaded) return;
+                t.Stop(); asks++;
+                if (asks == 1) Shot(d, Path.Combine(shots, "question.png"), d.ActualHeight);
+                if (which < 0) d.Close(); else Click(All<Button>((DependencyObject)d.Content).ElementAt(which));
+            };
+            t.Start();
+        };
+        answerWith(2); Click(apply);
+        answerWith(-1); Click(apply);
+        Check(asks == 2 && Get("W1") == null && page.IsEnabled && chosen() == "one,two" && !File.Exists(e.LogFile), "window: Cancel, or closing the question, applies nothing");
+        answerWith(1); Click(apply);
         await Until(() => undo.Visibility == Visibility.Visible && undo.IsEnabled);
         m.Window.UpdateLayout();
         TextBlock msg = (TextBlock)m.Window.FindName("Message");
         Check(msg.Text.StartsWith("Applied: 2.") && Get("W1") != null && Get("W2") != null && Get("W3") == null && Get("W4") == null, "window: Apply changes exactly what is ticked");
+        Check(asks == 3 && !msg.Text.Contains("restore point"), "window: applying without a restore point");
         Check(Words(page).Contains("2 of 2 active") && Words(page).Contains("W1: not set → 1"), "window: the result page lists what changed");
         Shot(m.Window, Path.Combine(shots, "result.png"), 700);
         Check(!apply.IsEnabled, "window: nothing left ticked after applying");
@@ -586,12 +614,29 @@ static class Tests
         Click(All<Button>(page).Single(b => (string)b.Tag == "copy"));
         Check(copied != null && copied.Contains("[x] one (app)"), "window: report copied");
 
+        List<RestorePoint> given = null; string tool = null; m.OpenTool = t => tool = t; m.LoadPoints = () => given;
+        Func<string, Button> tagged = t => { m.Window.UpdateLayout(); return All<Button>(page).Single(b => (string)b.Tag == t); };
+        Open(m, "points");
+        Click(tagged("points"));
+        await Until(() => msg.Text.StartsWith("You declined"));
+        given = new List<RestorePoint>(); Click(tagged("points"));
+        await Until(() => Words(page).Contains("There are none"));
+        Click(tagged("protection"));
+        Check(tool == "SystemPropertiesProtection.exe", "window: without restore points it points to System Protection");
+        given = Points(); Click(tagged("points"));
+        await Until(() => Words(page).Contains("On this PC (3)"));
+        Shot(m.Window, Path.Combine(shots, "points.png"), 760);
+        Check(Words(page).Count(w => w == "Made by this app") == 1 && Words(page).Contains("Installed NoPing") && msg.Visibility != Visibility.Visible, "window: lists the restore points and marks its own");
+        Click(tagged("rstrui.exe"));
+        Check(tool == "rstrui.exe", "window: opens System Restore");
+
         Open(m, "Power");
         Click((Button)m.Window.FindName("Clear"));
         All<CheckBox>(page).First().IsChecked = true;
-        Click(apply);
+        answerWith(0); Click(apply);
         await Until(() => Get("W3") != null && undo.IsEnabled);
         m.Window.UpdateLayout();
+        Check(asks == 4 && msg.Text.Contains("Windows created a restore point first."), "window: applying with a restore point");
         Shot(m.Window, Path.Combine(shots, "restart.png"), 700);
         Button restart = All<Button>(page).Single(b => (string)b.Tag == "restart");
         Click(restart);
@@ -615,6 +660,40 @@ static class Tests
         Check(string.Join(",", again.Ticked().Select(x => x.Id)) == "mid", "window: and brings them back");
         Check(((Button)again.Window.FindName("Update")).Visibility == Visibility.Visible && ((Button)m.Window.FindName("Update")).Visibility != Visibility.Visible, "window: update button only with an address");
         again.Window.Close();
+    }
+
+    static List<RestorePoint> Points()
+    {
+        long t = new DateTime(2026, 12, 24, 0, 46, 42, DateTimeKind.Utc).Ticks;
+        return new List<RestorePoint> { new RestorePoint { Number = 9, Type = 12, Name = RestorePoints.OurName, Ticks = t }, new RestorePoint { Number = 8, Type = 18, Name = "Windows Update – è", Ticks = t - 864000000000 }, new RestorePoint { Number = 7, Type = 0, Name = "Installed NoPing", Ticks = t - 9 * 864000000000 } };
+    }
+
+    static void PointTests()
+    {
+        // The real pipe, with a made-up list on the other end.
+        Engine e = new Engine(NewJournal());
+        Job sent = null;
+        e.Elevate = j => { sent = j; return RestorePoints.Send(j.Signal, Points); };
+        List<RestorePoint> got = RestorePoints.Load(e);
+        Check(sent.ListPoints && !sent.RestorePoint && sent.Ids.Count == 0, "restore points: asking for the list asks for nothing else");
+        Check(got.Count == 3 && got[0].Ours && !got[1].Ours && got[1].Name == "Windows Update – è" && got[2].Ticks == Points()[2].Ticks && got[2].Type == 0, "restore points: the list arrives whole");
+        e.Elevate = j => RestorePoints.Send(j.Signal, () => Enumerable.Range(0, 900).Select(i => new RestorePoint { Name = new string('\u20AC', 200) }).ToList());
+        Check(RestorePoints.Load(e).Count == 500, "restore points: a very long list does not block");
+        e.Elevate = j => Engine.Cancelled;
+        Check(RestorePoints.Load(e) == null, "restore points: declining gives no list");
+        foreach (Func<Job, int> bad in new Func<Job, int>[] { j => RestorePoints.Send(j.Signal, () => { throw new InvalidOperationException(); }), j => Engine.BitTweakFailed, j => RestorePoints.Send(@"Local\Other", Points) })
+        {
+            bool threw = false; e.Elevate = bad;
+            try { RestorePoints.Load(e); } catch (IOException) { threw = true; }
+            Check(threw, "restore points: a failure is reported");
+        }
+        Check(RestorePoints.Created(DateTime.UtcNow.AddMinutes(5), 0) == null, "restore points: no record means not known");
+        foreach (int flags in new[] { 0, Engine.BitRestoreRecent, Engine.BitRestoreFailed })
+        {
+            Engine k = new Engine(NewJournal()) { Elevate = j => Engine.BitFinished | flags };
+            RunReport r = k.Apply(new List<Tweak> { Reg("rp", "RP", 1, false) }, true);
+            Check(r.RestoreMade == (flags == 0) && r.RestoreRecent == (flags == 2) && r.RestoreFailed == (flags == 1), "restore points: told apart: " + flags); Put("RP", 0, RegistryValueKind.DWord);
+        }
     }
 
     /// The real scan, looked at only.
@@ -665,7 +744,7 @@ static class Tests
         try
         {
             Txt.Italian = false;
-            if (part == "engine") { EngineTests(); FailureTests(); UnpluggedTests(); PlanTests(); NewTweakTests(); ToolTests(); TokenTests(); StartupTests(); }
+            if (part == "engine") { EngineTests(); FailureTests(); UnpluggedTests(); PlanTests(); NewTweakTests(); ToolTests(); TokenTests(); StartupTests(); PointTests(); }
             else if (part == "scan") RealScan();
             else
             {

@@ -268,7 +268,7 @@ namespace PCOptimizer
     public class RunReport
     {
         public List<Result> Results = new List<Result>();
-        public bool Cancelled, RestoreFailed, RestoreRecent;
+        public bool Cancelled, RestoreFailed, RestoreRecent, RestoreMade;
         public bool NeedsRestart { get { return Results.Any(r => r.Outcome == Outcome.Done && r.Tweak.Restart); } }
         public int Count(Outcome o) { return Results.Count(r => r.Outcome == o); }
     }
@@ -276,7 +276,7 @@ namespace PCOptimizer
     /// Work handed to the elevated copy of the program. It names tweaks; it never carries registry paths.
     public class Job
     {
-        public bool Undo, RestorePoint;
+        public bool Undo, RestorePoint, ListPoints;
         public string JournalDir, Sid, Signal;
         public List<string> Ids;
         /// Told when permission was given, and after each finished step. Not part of what is handed over.
@@ -351,7 +351,7 @@ namespace PCOptimizer
 
         static string AdminError(Tweak t, int flags)
         {
-            return t.Admin && (flags & BitTweakFailed) != 0 && flags >> 8 != 0 ? Txt.T("Windows error ", "Errore di Windows ") + (flags >> 8) + ". " : "";
+            return t.Admin && (flags & BitTweakFailed) != 0 && flags >> 8 != 0 ? Txt.T("Windows error ", "Errore di Windows ") + (flags >> 8) + (flags >> 8 == 5 ? Txt.T(" (access denied)", " (accesso negato)") : "") + ". " : "";
         }
 
         /// Puts the undo data back as it was before this run, but only for a setting that really did not change.
@@ -406,6 +406,7 @@ namespace PCOptimizer
                 // A copy that was killed never said whether the restore point exists.
                 rep.RestoreFailed = restorePoint && (flags & (BitRestoreFailed | BitFinished)) != BitFinished;
                 rep.RestoreRecent = (flags & BitRestoreRecent) != 0;
+                rep.RestoreMade = restorePoint && !rep.RestoreFailed && !rep.RestoreRecent;
             }
             else steps.Reach(0);
 
@@ -497,7 +498,7 @@ namespace PCOptimizer
         {
             if (IsElevated()) { job.Started(); return Execute(job, Catalogue.Build()); }
             using (WindowsIdentity me = WindowsIdentity.GetCurrent()) job.Sid = me.User.Value;
-            job.Signal = SignalPrefix + Guid.NewGuid().ToString("N");
+            if (job.Signal == null) job.Signal = SignalPrefix + Guid.NewGuid().ToString("N");
             // .NET reads this file before the program starts, so it could make the elevated copy run something else.
             if (File.Exists(Process.GetCurrentProcess().MainModule.FileName + ".config"))
                 throw new InvalidOperationException(Txt.T("There is an unknown file next to the app: PCOptimizer.exe.config. It does not belong there. Delete it, or extract the app again into an empty folder.", "Accanto all'app c'è un file sconosciuto: PCOptimizer.exe.config. Non dovrebbe esserci. Eliminalo, oppure estrai di nuovo l'app in una cartella vuota."));
@@ -525,6 +526,7 @@ namespace PCOptimizer
             // Only this PC's own disks: a network address would send this account's sign-in to somebody else.
             if (!LocalFolder(job.JournalDir)) return BitTweakFailed;
             RegValue.UserSid = job.Sid;
+            if (job.ListPoints) return RestorePoints.Send(job.Signal);
             Semaphore finished = null;
             // Only for showing progress: without it the work goes on all the same.
             if (System.Text.RegularExpressions.Regex.IsMatch(job.Signal ?? "", @"^Local\\PCOptimizer-[0-9a-f]{32}$")) try { finished = Semaphore.OpenExisting(job.Signal); } catch (Exception) { }
@@ -569,13 +571,7 @@ namespace PCOptimizer
             return flags;
         }
 
-        static uint LastRestorePoint(ManagementScope scope)
-        {
-            uint max = 0;
-            using (ManagementObjectSearcher s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT SequenceNumber FROM SystemRestore")))
-                foreach (ManagementObject o in s.Get()) max = Math.Max(max, Convert.ToUInt32(o["SequenceNumber"]));
-            return max;
-        }
+        static uint LastRestorePoint(ManagementScope scope) { return RestorePoints.Read(scope).Select(p => p.Number).DefaultIfEmpty().Max(); }
 
         static int CreateRestorePoint()
         {
@@ -584,16 +580,21 @@ namespace PCOptimizer
                 ManagementScope scope = new ManagementScope(@"\\.\root\default");
                 scope.Connect();
                 uint before = LastRestorePoint(scope);
+                DateTime start = DateTime.UtcNow.AddSeconds(-1);
                 using (ManagementClass c = new ManagementClass(scope, new ManagementPath("SystemRestore"), null))
                 {
                     ManagementBaseObject p = c.GetMethodParameters("CreateRestorePoint");
-                    p["Description"] = "PC Optimizer";
+                    p["Description"] = RestorePoints.OurName;
                     p["RestorePointType"] = 12u;
                     p["EventType"] = 100u;
                     ManagementBaseObject r = c.InvokeMethod("CreateRestorePoint", p, null);
                     if (Convert.ToUInt32(r["ReturnValue"]) != 0) return BitRestoreFailed;
                 }
-                // Windows reports success but skips creation when one was made in the last 24 hours.
+                // Windows reports success but skips creation when one was made in the last 24 hours. Its event log says which;
+                // its list of restore points can miss the new one for a moment.
+                bool? made = null;
+                try { made = RestorePoints.Created(start, 2000); } catch (Exception) { }
+                if (made != null) return made.Value ? 0 : BitRestoreRecent;
                 uint after = LastRestorePoint(scope);
                 return after > before ? 0 : (after > 0 ? BitRestoreRecent : BitRestoreFailed);
             }

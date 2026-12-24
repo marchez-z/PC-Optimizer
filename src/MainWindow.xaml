@@ -129,8 +129,7 @@
             <Button x:Name="UndoAll" TabIndex="3" DockPanel.Dock="Right" Margin="0,0,14,0" Padding="16,11" VerticalAlignment="Center"/>
             <StackPanel Margin="0,0,24,0" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal"><TextBlock x:Name="Selected" FontSize="16" FontWeight="SemiBold"/><Button x:Name="Clear" TabIndex="1" Style="{StaticResource Link}" Margin="10,0,0,0" VerticalAlignment="Center"/></StackPanel>
-              <TextBlock x:Name="Chosen" TextTrimming="CharacterEllipsis" Foreground="#A9A0BC" FontSize="13" Margin="0,2,0,8"/>
-              <CheckBox x:Name="Restore" TabIndex="2" IsChecked="True" HorizontalAlignment="Left"/>
+              <TextBlock x:Name="Chosen" TextTrimming="CharacterEllipsis" Foreground="#A9A0BC" FontSize="13" Margin="0,2,0,0"/>
             </StackPanel>
           </DockPanel>
         </StackPanel>

@@ -1,20 +1,20 @@
-# PC Optimizer (0.11, test version)
+# PC Optimizer (0.14, test version)
 
 Scans a Windows 11 PC, shows which gaming settings can be improved, and applies the level you choose with one button. English and Italian.
 
-**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.11/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.11/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
+**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.14/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.14/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
 
 ## Use it
 
 1. Download `PCOptimizer.exe` and open it, or extract `PCOptimizer.zip` into an empty folder first. Nothing to install. The app is not signed, so Windows may show "Windows protected your PC": choose **More info**, then **Run anyway**.
 2. Choose a level on the Home page. The list below it shows exactly what will change, and whether Windows will ask for permission or a restart is needed.
-3. Press **Apply**. A result page then lists every change with its value before and after, read back from Windows. Windows asks for administrator permission when a restore point or an administrator setting is included.
+3. Press **Apply** and choose whether Windows should create a restore point first. A result page then lists every change with its value before and after, read back from Windows. Windows asks for administrator permission when a restore point or an administrator setting is included.
 
 ## Levels
 
 - **Basic:** safe settings that suit any gaming PC.
 - **Advanced:** Basic, plus lower input lag and faster response. Uses more power.
-- **Ultra:** every performance setting. More heat, fewer visual effects, no widgets.
+- **Ultra:** every performance setting. More heat, fewer visual effects.
 - **Custom:** tick settings one by one in the menu. Changing any tick by hand switches to Custom.
 
 Some things are never part of a level and are only changed if you tick them: Fast Startup, the controller button, web results, diagnostic data, the settings taken from Chris Titus, games and startup apps.
@@ -24,6 +24,7 @@ Some things are never part of a level and are only changed if you tick them: Fas
 - **More**, under every setting, explains what it does, what to expect, its downside, and what tests and forum users report. A link opens the source in the browser.
 - **Search** (Ctrl+F) finds a setting in any section.
 - **History** lists every apply and undo with its values, or the reason it failed. **Copy report** puts the PC's parts, settings and recent history on the clipboard for a chat. It leaves out names, games and startup apps.
+- **Restore points** lists Windows' restore points after asking for permission, marks the ones made by this app, and opens System Restore. It never deletes any.
 - **Profiles** saves the active and ticked settings to a file for a friend. Loading one only ticks settings; nothing changes until **Apply**. **Chris Titus' recommendations** ticks what the app covers of the Standard preset in his [WinUtil](https://github.com/ChrisTitusTech/winutil).
 - **Reapply** appears on the Home page when Windows or another program changed a setting back.
 - **Restart now** appears on the result page when a setting needs a restart. It asks first.
@@ -41,10 +42,12 @@ The app keeps its files in `%LOCALAPPDATA%\PCOptimizer`: `undo`, `history.txt`, 
 - **Lighter Windows:** End task, widgets, Edge in the background, transparency, animations, Fast Startup, folder discovery, classic right-click menu, motherboard programs (WPBT)
 - **Privacy and ads:** suggested apps, tips and offers, advertising ID, web results, diagnostic data, telemetry service, activity history, app tracking, typing and voice data, feedback requests, location, AI in Notepad and Recall
 - **Games:** which ones always use the faster graphics card, only on PCs with two graphics cards
-- **Startup apps:** antivirus, anti-cheat, hardware and cloud programs carry a warning
-- **Do it yourself:** RAM speed, in-game latency, mouse polling, Resizable BAR, disk clean-up, Memory Integrity
+- **Startup apps:** classic programs and Microsoft Store apps, including the ones already off; antivirus, anti-cheat, hardware and cloud programs carry a warning
+- **Do it yourself:** RAM speed, in-game latency, mouse polling, Resizable BAR, widgets, disk clean-up, Memory Integrity
 
 Update sharing, widgets, Edge, web results, diagnostic data, activity history and the AI setting use Windows policies. Windows or Edge may then say "managed by your organization". That is expected, and undo removes it.
+
+Newer Windows 11 versions protect the widgets setting: no app can change it, even with administrator permission. The app then skips it and opens the right Settings page under **Do it yourself** instead. It never switches that protection off.
 
 ## What it never does
 

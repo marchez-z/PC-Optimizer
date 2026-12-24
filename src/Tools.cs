@@ -54,6 +54,7 @@ namespace PCOptimizer
         {
             { "declined", new Txt("You declined the administrator request, so nothing was changed.", "Hai rifiutato la richiesta di amministratore: non è stato modificato nulla.") },
             { "restore-failed", new Txt("Windows could not create a restore point.", "Windows non ha creato il punto di ripristino.") },
+            { "restore-made", new Txt("Windows created a restore point first.", "Prima Windows ha creato un punto di ripristino.") },
             { "restore-recent", new Txt("Windows kept the restore point from the last 24 hours.", "Windows ha mantenuto il punto di ripristino delle ultime 24 ore.") }
         };
 
@@ -61,7 +62,7 @@ namespace PCOptimizer
 
         public static string Write(string action, RunReport rep, Exception error)
         {
-            string note = error != null ? "error: " + Clean(error.Message) : rep.Cancelled ? "declined" : rep.RestoreFailed ? "restore-failed" : rep.RestoreRecent ? "restore-recent" : "";
+            string note = error != null ? "error: " + Clean(error.Message) : rep.Cancelled ? "declined" : rep.RestoreFailed ? "restore-failed" : rep.RestoreRecent ? "restore-recent" : rep.RestoreMade ? "restore-made" : "";
             StringBuilder b = new StringBuilder();
             b.AppendLine(DateTime.Now.ToString(Time, CultureInfo.InvariantCulture) + "\t" + action + "\t" + note);
             if (rep != null) foreach (Result r in rep.Results) b.AppendLine("\t" + r.Outcome + "\t" + Clean(r.Tweak.Id) + "\t" + Clean(r.Proof) + "\t" + Clean(r.Error));
