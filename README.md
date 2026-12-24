@@ -16,9 +16,9 @@ Some Windows 11 PCs have Smart App Control on. It blocks every app that Microsof
 
 ## What has been tested
 
-This is a test version. Besides about 240 automatic tests, version 0.20 runs on two real Windows 11 PCs, and restore points work on both. Removing OneDrive worked on one of them, with version 0.19.
+This is a test version. Besides about 240 automatic tests, version 0.20 runs on two real Windows 11 PCs, and restore points work on both. Turning on System Protection where it was off, the new classic right-click menu, and removing OneDrive and undoing it were also tested on a real PC and work.
 
-**Not tried on a real PC yet:** turning on System Protection where it is off, the new classic right-click menu, Undo of the OneDrive removal, laptops, PCs with only AMD or Intel graphics, games from Epic, GOG, Blizzard, EA, Rockstar and Ubisoft, and changing the power plan, the refresh rate or the NVIDIA settings. If something does not work, use **History > Copy report** and open an [issue](https://github.com/marchez-z/PC-Optimizer/issues).
+**Not tried on a real PC yet:** laptops, PCs with only AMD or Intel graphics, games from Epic, GOG, Blizzard, EA, Rockstar and Ubisoft, and changing the power plan, the refresh rate or the NVIDIA settings. If something does not work, use **History > Copy report** and open an [issue](https://github.com/marchez-z/PC-Optimizer/issues).
 
 ## Levels
 
