@@ -382,6 +382,7 @@ namespace PCOptimizer
             foreach (Result r in rep.Results.Where(x => x.Outcome == Outcome.Failed)) s.Add(Txt.T("Failed: ", "Non riuscito: ") + r.Tweak.Title + " (" + r.Error + ")");
             if (rep.RestoreFailed) s.Add(Txt.T("Windows could not create a restore point (System Protection may be off). The app's Undo buttons still work: they do not use it.", "Windows non ha creato il punto di ripristino (forse Protezione sistema è disattivata). I pulsanti Ripristina dell'app funzionano comunque: non usano quel punto."));
             if (rep.RestoreMade) s.Add(Txt.T("Windows created a restore point first.", "Prima Windows ha creato un punto di ripristino."));
+            if (rep.RestoreSkipped) s.Add(Txt.T("No restore point was created: you chose to apply without it.", "Nessun punto di ripristino creato: hai scelto di applicare senza."));
             if (rep.RestoreRecent) s.Add(Txt.T("Windows kept your restore point from the last 24 hours.", "Windows ha mantenuto il punto di ripristino delle ultime 24 ore."));
             if (rep.NeedsRestart) s.Add(Txt.T("Restart the PC to finish.", "Riavvia il PC per completare."));
             return string.Join(" ", s);
@@ -968,7 +969,7 @@ namespace PCOptimizer
         UIElement PointsPage()
         {
             StackPanel p = new StackPanel();
-            p.Children.Add(Header(Txt.T("Restore points", "Punti di ripristino"), Txt.T("Windows' own way back, for when Undo in this app is not enough. The app deletes only the ones you choose.", "Il modo di Windows per tornare indietro, se Ripristina in questa app non basta. L'app elimina solo quelli che scegli."), null));
+            p.Children.Add(Header(Txt.T("Restore points", "Punti di ripristino"), Txt.T("Windows' own way back, for when Undo in this app is not enough. The app creates one only when you choose \"Create and apply\", and deletes only the ones you tick.", "Il modo di Windows per tornare indietro, se Ripristina in questa app non basta. L'app ne crea uno solo se scegli \"Crea e applica\" ed elimina solo quelli che selezioni."), null));
 
             StackPanel show = new StackPanel();
             show.Children.Add(Text(Txt.T("See them all", "Vedi l'elenco"), White, 15, true));

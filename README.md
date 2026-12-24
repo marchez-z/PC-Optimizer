@@ -1,8 +1,8 @@
-# PC Optimizer (0.17, test version)
+# PC Optimizer (0.18, test version)
 
 Scans a Windows 11 PC, shows which gaming settings can be improved, and applies the level you choose with one button. English and Italian.
 
-**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.17/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.17/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
+**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.18/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.18/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
 
 ## Use it
 

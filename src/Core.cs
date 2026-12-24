@@ -270,7 +270,7 @@ namespace PCOptimizer
     public class RunReport
     {
         public List<Result> Results = new List<Result>();
-        public bool Cancelled, RestoreFailed, RestoreRecent, RestoreMade;
+        public bool Cancelled, RestoreFailed, RestoreRecent, RestoreMade, RestoreSkipped;
         public bool NeedsRestart { get { return Results.Any(r => r.Outcome == Outcome.Done && r.Tweak.Restart); } }
         public int Count(Outcome o) { return Results.Count(r => r.Outcome == o); }
     }
@@ -390,6 +390,7 @@ namespace PCOptimizer
                 catch (Exception e) { rep.Results.Add(new Result { Tweak = t, Outcome = Outcome.Failed, Error = e.Message }); }
             }
 
+            rep.RestoreSkipped = !restorePoint;
             int flags = 0;
             List<string> admin = ready.Where(t => t.Admin).Select(t => t.Id).ToList();
             List<string> names = ready.OrderBy(t => t.Admin ? 0 : 1).Select(t => t.Title.ToString()).ToList();

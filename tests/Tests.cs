@@ -557,7 +557,7 @@ static class Tests
         m.Window.UpdateLayout();
         TextBlock msg = (TextBlock)m.Window.FindName("Message");
         Check(msg.Text.StartsWith("Applied: 2.") && Get("W1") != null && Get("W2") != null && Get("W3") == null && Get("W4") == null, "window: Apply changes exactly what is ticked");
-        Check(asks == 3 && !msg.Text.Contains("restore point"), "window: applying without a restore point");
+        Check(asks == 3 && msg.Text.Contains("No restore point was created: you chose to apply without it."), "window: applying without a restore point");
         Check(Words(page).Contains("2 of 2 active") && Words(page).Contains("W1: not set → 1"), "window: the result page lists what changed");
         Shot(m.Window, Path.Combine(shots, "result.png"), 700);
         Check(!apply.IsEnabled, "window: nothing left ticked after applying");
@@ -770,6 +770,12 @@ static class Tests
             RunReport r = k.Apply(new List<Tweak> { Reg("rp", "RP", 1, false) }, true);
             Check(r.RestoreMade == (flags == 0) && r.RestoreRecent == (flags == 2) && r.RestoreFailed == (flags == 1), "restore points: told apart: " + flags); Put("RP", 0, RegistryValueKind.DWord);
         }
+        Engine without = new Engine(NewJournal()) { Elevate = j => { throw new InvalidOperationException(); } };
+        RunReport skipped = without.Apply(new List<Tweak> { Reg("rp", "RP", 1, false) }, false);
+        List<History.Entry> written = History.Read(without.LogFile);
+        Check(skipped.RestoreSkipped && !skipped.RestoreMade && MainWindow.Describe(skipped, false).Contains("without it") && written[0].Note == "restore-skipped" && History.NoteText(written[0].Note).Contains("without it"), "restore points: applying without one says so, also in the history"); Put("RP", 0, RegistryValueKind.DWord);
+        RunReport undone = without.Undo(new List<Tweak> { Reg("rp", "RP", 1, false) });
+        Check(!undone.RestoreSkipped, "restore points: undo does not mention them");
     }
 
     /// The real scan, looked at only.
