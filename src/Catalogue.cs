@@ -448,7 +448,7 @@ namespace PCOptimizer
                 BlockedBy = () => eee.Count == 0 ? Txt.T("No wired adapter with this setting was found.", "Nessuna scheda Ethernet con questa impostazione.") : null });
 
             // One unreadable folder or key must not cost the whole scan.
-            if (Hardware.TwoGpus()) try { list.AddRange(Games()); } catch (Exception) { }
+            if (Hardware.TwoGpus()) try { list.AddRange(InstalledGames()); } catch (Exception) { }
             try { list.AddRange(StartupApps()); } catch (Exception) { }
             return list;
         }
@@ -479,28 +479,16 @@ namespace PCOptimizer
                 .Where(v => v.Read() is string).ToList();
         }
 
-        /// Games Windows has seen on this PC and that are still installed.
-        static List<Tweak> Games()
+        static TokenTweak GpuChoice(string name, string exe)
         {
-            List<Tweak> list = new List<Tweak>();
-            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"System\GameConfigStore\Children"))
-            {
-                if (k == null) return list;
-                HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (string n in k.GetSubKeyNames())
-                    using (RegistryKey g = k.OpenSubKey(n))
-                    {
-                        string exe = g.GetValue("MatchedExeFullPath") as string;
-                        if (exe == null || !File.Exists(exe) || !seen.Add(exe)) continue;
-                        string name = Path.GetFileNameWithoutExtension(exe);
-                        RegValue store = DirectX();
-                        store.Name = exe;
-                        list.Add(new TokenTweak { Id = "gpu|" + exe.ToLowerInvariant(), Section = Section.Games, Store = store, Token = "GpuPreference", Target = "2",
-                            Title = new Txt(name, name), Why = new Txt("", ""), Detail = exe });
-                    }
-            }
-            return list.OrderBy(t => t.Title.ToString(), StringComparer.OrdinalIgnoreCase).ToList();
+            RegValue store = DirectX();
+            store.Name = exe;
+            return new TokenTweak { Id = "gpu|" + exe.ToLowerInvariant(), Section = Section.Games, Store = store, Token = "GpuPreference", Target = "2",
+                Title = new Txt(name, name), Why = new Txt("", ""), Detail = exe };
         }
+
+        /// What already has the setting stays in the list, so that it can always be undone.
+        static List<Tweak> InstalledGames() { return Games.Find(exe => GpuChoice("", exe).IsOn()).Select(g => (Tweak)GpuChoice(g.Name, g.Exe)).ToList(); }
 
         static List<Tweak> StartupApps()
         {

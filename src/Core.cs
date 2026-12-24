@@ -280,7 +280,7 @@ namespace PCOptimizer
     {
         public bool Undo, RestorePoint, ListPoints;
         public string JournalDir, Sid, Signal;
-        public List<string> Ids;
+        public List<string> Ids, DeletePoints;
         /// Told when permission was given, and after each finished step. Not part of what is handed over.
         [ScriptIgnore] public Action Started = () => { }, Step = () => { };
     }
@@ -528,7 +528,7 @@ namespace PCOptimizer
             // Only this PC's own disks: a network address would send this account's sign-in to somebody else.
             if (!LocalFolder(job.JournalDir)) return BitTweakFailed;
             RegValue.UserSid = job.Sid;
-            if (job.ListPoints) return RestorePoints.Send(job.Signal);
+            if (job.ListPoints) return RestorePoints.Send(job.Signal, job.DeletePoints);
             Semaphore finished = null;
             // Only for showing progress: without it the work goes on all the same.
             if (System.Text.RegularExpressions.Regex.IsMatch(job.Signal ?? "", @"^Local\\PCOptimizer-[0-9a-f]{32}$")) try { finished = Semaphore.OpenExisting(job.Signal); } catch (Exception) { }

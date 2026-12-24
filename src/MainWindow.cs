@@ -118,6 +118,10 @@ namespace PCOptimizer
         public Func<bool?> AskPoint;
         /// Asks for permission and returns Windows' restore points, or null when declined.
         public Func<List<RestorePoint>> LoadPoints;
+        /// The same, after deleting the ones with these ids.
+        public Func<List<string>, List<RestorePoint>> DeletePoints;
+        /// Called for every question before it appears.
+        public Action<Window> Opening = d => { };
         public Action<string> OpenTool = exe => Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, exe)) { UseShellExecute = true });
         List<RestorePoint> points;
         // Without /f: Windows still lets programs ask about unsaved work.
@@ -138,6 +142,7 @@ namespace PCOptimizer
         {
             this.engine = engine;
             LoadPoints = () => RestorePoints.Load(engine);
+            DeletePoints = ids => RestorePoints.Load(engine, ids);
             this.memory = memory;
             AskPoint = AskRestorePoint;
             Question = (text, yes, no) => Ask(left => text, 0, yes, no);
@@ -963,13 +968,13 @@ namespace PCOptimizer
         UIElement PointsPage()
         {
             StackPanel p = new StackPanel();
-            p.Children.Add(Header(Txt.T("Restore points", "Punti di ripristino"), Txt.T("Windows' own way back, for when Undo in this app is not enough. The app never deletes any.", "Il modo di Windows per tornare indietro, se Ripristina in questa app non basta. L'app non ne elimina mai."), null));
+            p.Children.Add(Header(Txt.T("Restore points", "Punti di ripristino"), Txt.T("Windows' own way back, for when Undo in this app is not enough. The app deletes only the ones you choose.", "Il modo di Windows per tornare indietro, se Ripristina in questa app non basta. L'app elimina solo quelli che scegli."), null));
 
             StackPanel show = new StackPanel();
             show.Children.Add(Text(Txt.T("See them all", "Vedi l'elenco"), White, 15, true));
             show.Children.Add(Text(Txt.T("Windows shows them only to an administrator, so it asks for your permission. Nothing is changed.", "Windows li mostra solo a un amministratore, quindi chiede il permesso. Non viene modificato nulla."), Soft, 13));
             Button list = new Button { Content = points == null ? Txt.T("Show the list", "Mostra l'elenco") : Txt.T("Read again", "Leggi di nuovo"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0), Tag = "points" };
-            list.Click += async (s, e) => await ShowPoints();
+            list.Click += async (s, e) => await ReadPoints(null);
             p.Children.Add(Card(show, list));
 
             StackPanel back = new StackPanel();
@@ -990,30 +995,64 @@ namespace PCOptimizer
                 p.Children.Add(Card(none, on));
                 return p;
             }
-            p.Children.Add(Subtitle(Txt.T("On this PC (", "Su questo PC (") + points.Count + ")"));
+            Button delete = new Button { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(18, 14, 0, 8), Tag = "delete" };
+            Dictionary<CheckBox, RestorePoint> ticks = new Dictionary<CheckBox, RestorePoint>();
+            Action count = () =>
+            {
+                int n = ticks.Keys.Count(c => c.IsChecked == true);
+                delete.IsEnabled = n > 0;
+                delete.Content = n == 0 ? Txt.T("Delete selected", "Elimina selezionati") : Txt.T("Delete selected (", "Elimina selezionati (") + n + ")";
+            };
+            delete.Click += async (s, e) => await RemovePoints(ticks.Where(t => t.Key.IsChecked == true).Select(t => t.Value).ToList());
+            p.Children.Add(SideBySide(Subtitle(Txt.T("On this PC (", "Su questo PC (") + points.Count + ")"), delete));
             foreach (RestorePoint r in points)
             {
                 StackPanel words = new StackPanel();
                 words.Children.Add(Text(string.IsNullOrWhiteSpace(r.Name) ? Txt.T("No name", "Senza nome") : r.Name, White, 14.5, true));
                 words.Children.Add(Text(new DateTime(r.Ticks, DateTimeKind.Utc).ToLocalTime().ToString("f") + "  \u00B7  " + r.Kind(), Soft, 13));
-                p.Children.Add(Card(words, r.Ours ? (UIElement)Pill(Txt.T("Made by this app", "Creato dall'app"), Good) : new StackPanel()));
+                CheckBox tick = new CheckBox { Content = words };
+                AutomationProperties.SetName(tick, r.Name + ", " + new DateTime(r.Ticks, DateTimeKind.Utc).ToLocalTime().ToString("f"));
+                tick.Checked += (s, e) => count();
+                tick.Unchecked += (s, e) => count();
+                ticks[tick] = r;
+                p.Children.Add(Card(tick, r.Ours ? (UIElement)Pill(Txt.T("Made by this app", "Creato dall'app"), Good) : new StackPanel()));
             }
+            count();
             return p;
+        }
+
+        async Task RemovePoints(List<RestorePoint> chosen)
+        {
+            string names = string.Join("\n", chosen.Take(6).Select(r => "\u2022 " + (r.Name.Length > 45 ? r.Name.Substring(0, 45) + "..." : r.Name) + ", " + new DateTime(r.Ticks, DateTimeKind.Utc).ToLocalTime().ToString("g")));
+            if (chosen.Count > 6) names += "\n" + Txt.T("and others: ", "e altri: ") + (chosen.Count - 6);
+            string text = Txt.T("Delete these restore points forever?", "Eliminare per sempre questi punti di ripristino?") + "\n\n" + names + "\n\n"
+                + (chosen.Count == points.Count ? Txt.T("These are all of them: afterwards you cannot take Windows back to an earlier point.", "Sono tutti: dopo non potrai più riportare Windows a un punto precedente.")
+                    : Txt.T("You will not be able to take Windows back to them.", "Non potrai più riportare Windows a questi punti."))
+                + " " + Txt.T("Undo in this app keeps working.", "Ripristina in questa app continua a funzionare.");
+            if (Question(text, Txt.T("Delete", "Elimina"), Txt.T("Cancel", "Annulla"))) await ReadPoints(chosen);
         }
 
         void Tool(string exe) { try { OpenTool(exe); } catch (Exception x) { Say(Txt.T("Could not open it: ", "Apertura non riuscita: ") + x.Message, Bad); } }
 
-        async Task ShowPoints()
+        /// Reads the list again, after deleting these if there are any.
+        async Task ReadPoints(List<RestorePoint> delete)
         {
             SetBusy(true);
             Say(Txt.T("Waiting for your permission...", "In attesa del tuo permesso..."), Soft);
             try
             {
-                List<RestorePoint> now = await Task.Run(LoadPoints);
+                List<string> ids = delete == null ? null : delete.Select(r => r.Id).ToList();
+                List<RestorePoint> now = await Task.Run(() => ids == null ? LoadPoints() : DeletePoints(ids));
                 if (now != null) points = now;
-                Say(now == null ? Txt.T("You declined, so the list was not read.", "Hai rifiutato, quindi l'elenco non è stato letto.") : null, Warn);
+                if (now == null) Say(delete == null ? Txt.T("You declined, so the list was not read.", "Hai rifiutato, quindi l'elenco non è stato letto.") : Txt.T("You declined, so nothing was deleted.", "Hai rifiutato, quindi non è stato eliminato nulla."), Warn);
+                else if (delete == null) Say(null, null);
+                else
+                {
+                    int kept = ids.Count(i => now.Any(r => r.Id == i));
+                    Say(Txt.T("Restore points deleted: ", "Punti di ripristino eliminati: ") + (ids.Count - kept) + "." + (kept == 0 ? "" : Txt.T(" Windows did not delete: ", " Windows non ha eliminato: ") + kept + "."), kept == 0 ? Good : Bad);
+                }
             }
-            catch (Exception x) { Say(Txt.T("Could not read the restore points: ", "Lettura dei punti di ripristino non riuscita: ") + x.Message, Bad); }
+            catch (Exception x) { if (delete != null) points = null; Say(Txt.T("Could not read the restore points: ", "Lettura dei punti di ripristino non riuscita: ") + x.Message, Bad); }
             finally { SetBusy(false); }
             pages["points"] = PointsPage();
             if (page == "points") Show("points");
@@ -1142,7 +1181,7 @@ namespace PCOptimizer
         int Choose(Func<int, string> message, int seconds, int focus, params string[] labels)
         {
             int left = seconds, answer = labels.Length - 1;
-            Window d = new Window { Owner = Window.IsVisible ? Window : null, Title = "PC Optimizer", ShowActivated = Window.ShowActivated, SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize, Topmost = seconds > 0,
+            Window d = new Window { Owner = Window.IsVisible ? Window : null, Title = "PC Optimizer", ShowActivated = Window.ShowActivated, ShowInTaskbar = !Window.IsVisible, SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize, Topmost = seconds > 0,
                 WindowStartupLocation = seconds > 0 ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner, Background = Window.Background, Foreground = Window.Foreground, FontFamily = Window.FontFamily, FontSize = 14 };
             d.Resources.MergedDictionaries.Add(Window.Resources);
             TextBlock text = new TextBlock { Text = message(left), TextWrapping = TextWrapping.Wrap, MaxWidth = 380 };
@@ -1162,6 +1201,7 @@ namespace PCOptimizer
             DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             timer.Tick += (s, e) => { left--; if (left <= 0) d.Close(); else text.Text = message(left); };
             if (seconds > 0) timer.Start();
+            Opening(d);
             d.ShowDialog();
             timer.Stop();
             return answer;

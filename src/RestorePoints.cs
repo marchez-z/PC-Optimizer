@@ -7,6 +7,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Linq;
 using System.Management;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -22,6 +23,8 @@ namespace PCOptimizer
         public string Name;
         /// UTC.
         public long Ticks;
+        /// Number and time together: a number alone could point at another one by the time it is deleted.
+        public string Id { get { return Number + ":" + Ticks; } }
         public bool Ours { get { return Name == RestorePoints.OurName; } }
 
         public string Kind()
@@ -41,7 +44,7 @@ namespace PCOptimizer
         }
     }
 
-    /// Windows shows restore points only to an administrator, so the elevated copy reads them and sends them back. It never deletes any.
+    /// Windows shows restore points only to an administrator, so the elevated copy reads them and sends them back. It deletes only the ones it is given.
     public static class RestorePoints
     {
         public const string OurName = "PC Optimizer";
@@ -68,15 +71,33 @@ namespace PCOptimizer
             return Read(scope);
         }
 
-        /// The list, or null when permission was declined.
-        public static List<RestorePoint> Load(Engine engine)
+        [DllImport("SrClient.dll")] static extern int SRRemoveRestorePoint(int number);
+
+        static List<RestorePoint> RemoveHere(List<string> ids) { return Remove(ids, ReadHere, n => SRRemoveRestorePoint((int)n), 3000); }
+
+        /// Deletes the ones with these ids that still exist, and returns what is left.
+        public static List<RestorePoint> Remove(List<string> ids, Func<List<RestorePoint>> read, Func<uint, int> remove, int waitMs)
         {
-            if (Engine.IsElevated()) return ReadHere();
+            HashSet<string> removed = new HashSet<string>();
+            foreach (RestorePoint p in read().Where(p => ids.Contains(p.Id))) if (remove(p.Number) == 0) removed.Add(p.Id);
+            // Windows' list can lag behind for a moment.
+            for (int waited = 0; ; waited += 200)
+            {
+                List<RestorePoint> now = read();
+                if (waited >= waitMs || !now.Any(p => removed.Contains(p.Id))) return now;
+                Thread.Sleep(200);
+            }
+        }
+
+        /// The list, after deleting the ones with the given ids, or null when permission was declined.
+        public static List<RestorePoint> Load(Engine engine, List<string> delete = null)
+        {
+            if (Engine.IsElevated()) return delete == null ? ReadHere() : RemoveHere(delete);
             string pipe = "PCOptimizer-" + Guid.NewGuid().ToString("N");
             using (NamedPipeServerStream from = new NamedPipeServerStream(pipe, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, Limit, 0))
             {
                 IAsyncResult coming = from.BeginWaitForConnection(null, null);
-                int flags = engine.Elevate(new Job { ListPoints = true, Ids = new List<string>(), JournalDir = engine.Journal.Dir, Signal = Local + pipe });
+                int flags = engine.Elevate(new Job { ListPoints = true, DeletePoints = delete, Ids = new List<string>(), JournalDir = engine.Journal.Dir, Signal = Local + pipe });
                 if (flags == Engine.Cancelled) return null;
                 if ((flags & Engine.BitTweakFailed) != 0 || !coming.AsyncWaitHandle.WaitOne(2000)) throw new IOException(Txt.T("Windows did not return the list.", "Windows non ha restituito l'elenco."));
                 from.EndWaitForConnection(coming);
@@ -90,7 +111,7 @@ namespace PCOptimizer
         }
 
         /// The elevated side.
-        public static int Send(string signal) { return Send(signal, ReadHere); }
+        public static int Send(string signal, List<string> delete) { return Send(signal, () => delete == null ? ReadHere() : RemoveHere(delete)); }
 
         public static int Send(string signal, Func<List<RestorePoint>> read)
         {

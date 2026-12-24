@@ -492,6 +492,16 @@ static class Tests
         string copied = null, profile = Path.Combine(dir, "w.pcoprofile"), asked = null;
         bool answer = false; int restarts = 0;
         m.Copy = t => copied = t; m.PickSave = m.PickOpen = () => profile; m.RestartPc = () => restarts++; m.OpenPage = p => { };
+        // Windows moves a question back onto the visible screen unless told where it goes.
+        m.Opening = d =>
+        {
+            d.WindowStartupLocation = WindowStartupLocation.Manual; d.Left = -5000; d.Top = 0;
+            // A question no test answers must fail, not wait for whoever sits at the PC.
+            DispatcherTimer late = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            late.Tick += (s1, e1) => { late.Stop(); Check(false, "window: a question nobody expected"); d.Close(); };
+            d.Closed += (s1, e1) => late.Stop();
+            late.Start();
+        };
         m.Question = (t, y, n) => { asked = t; return answer; };
         m.Window.ShowActivated = false; m.Window.ShowInTaskbar = false; m.Window.WindowStartupLocation = WindowStartupLocation.Manual; m.Window.Left = -5000; m.Window.Top = 0;
         m.Window.Show();
@@ -533,6 +543,7 @@ static class Tests
                 Window d = m.Window.OwnedWindows.Cast<Window>().FirstOrDefault();
                 if (d == null || !d.IsLoaded) return;
                 t.Stop(); asks++;
+                Check(d.Left < -4000 && !d.ShowInTaskbar, "window: questions stay out of sight during tests");
                 if (asks == 1) Shot(d, Path.Combine(shots, "question.png"), d.ActualHeight);
                 if (which < 0) d.Close(); else Click(All<Button>((DependencyObject)d.Content).ElementAt(which));
             };
@@ -562,7 +573,7 @@ static class Tests
         Check(Words(page).Contains("No longer active"), "window: stays on the page and notices when something else changed it back");
         Open(m, "home");
         Shot(m.Window, Path.Combine(shots, "reapply.png"), 700);
-        Click(All<Button>(page).Single(b => (string)b.Tag == "reapply"));
+        answerWith(1); Click(All<Button>(page).Single(b => (string)b.Tag == "reapply"));
         await Until(() => undo.IsEnabled && (int)Get("W2") == 1);
         await Until(() => undo.IsEnabled);
         Check((int)Get("W2") == 1 && Get("W4") == null, "window: Reapply sets only what was lost");
@@ -629,6 +640,28 @@ static class Tests
         await Until(() => Words(page).Contains("On this PC (3)"));
         Shot(m.Window, Path.Combine(shots, "points.png"), 760);
         Check(Words(page).Count(w => w == "Made by this app") == 1 && Words(page).Contains("Installed NoPing") && msg.Visibility != Visibility.Visible, "window: lists the restore points and marks its own");
+        // Deleting: nothing without a yes, and only what was ticked.
+        List<string> gone = null; List<RestorePoint> after = null;
+        m.DeletePoints = ids => { gone = ids; return after; };
+        Func<List<CheckBox>> rows = () => { m.Window.UpdateLayout(); return All<CheckBox>(page).ToList(); };
+        Check(rows().Count == 3 && !tagged("delete").IsEnabled, "window: nothing is ticked for deleting at first");
+        rows()[1].IsChecked = true; rows()[2].IsChecked = true;
+        Shot(m.Window, Path.Combine(shots, "delete.png"), 760);
+        answer = false; Click(tagged("delete"));
+        Check((string)tagged("delete").Content == "Delete selected (2)" && asked.Contains("Installed NoPing") && !asked.Contains("PC Optimizer") && !asked.Contains("all of them") && gone == null, "window: deleting asks first, naming exactly what was ticked");
+        answer = true; Click(tagged("delete"));
+        await Until(() => msg.Text.StartsWith("You declined, so nothing was deleted"));
+        Check(gone.SequenceEqual(Points().Skip(1).Select(x => x.Id)) && rows().Count == 3, "window: a declined prompt deletes nothing");
+        rows()[1].IsChecked = true; rows()[2].IsChecked = true; after = Points().Take(2).ToList();
+        Click(tagged("delete"));
+        await Until(() => msg.Text.StartsWith("Restore points deleted"));
+        Check(msg.Text == "Restore points deleted: 1. Windows did not delete: 1." && rows().Count == 2, "window: says which ones Windows kept");
+        foreach (CheckBox c in rows()) c.IsChecked = true;
+        after = new List<RestorePoint>(); Click(tagged("delete"));
+        await Until(() => Words(page).Contains("There are none"));
+        Check(asked.Contains("These are all of them") && msg.Text == "Restore points deleted: 2.", "window: warns when none would be left");
+        answer = false;
+
         string page2 = null; m.OpenPage = x => page2 = x;
         Click((Button)m.Window.FindName("Licence"));
         Check(page2 == MainWindow.LicencePage && ((string)((Button)m.Window.FindName("Licence")).Content).Contains("marchez-z"), "window: shows the copyright and opens the licence");
@@ -641,7 +674,7 @@ static class Tests
         answerWith(0); Click(apply);
         await Until(() => Get("W3") != null && undo.IsEnabled);
         m.Window.UpdateLayout();
-        Check(asks == 4 && msg.Text.Contains("Windows created a restore point first."), "window: applying with a restore point");
+        Check(asks == 5 && msg.Text.Contains("Windows created a restore point first."), "window: applying with a restore point");
         Shot(m.Window, Path.Combine(shots, "restart.png"), 700);
         Button restart = All<Button>(page).Single(b => (string)b.Tag == "restart");
         Click(restart);
@@ -667,6 +700,34 @@ static class Tests
         again.Window.Close();
     }
 
+    static void GameTests()
+    {
+        string root = Path.Combine(dir, "games"), common = Path.Combine(root, @"steamapps\common");
+        Action<string, int> file = (path, size) => { path = Path.Combine(common, path); Directory.CreateDirectory(Path.GetDirectoryName(path)); File.WriteAllBytes(path, new byte[size]); };
+        Action<string, string, string, int> app = (id, name, folder, state) => File.WriteAllText(Path.Combine(root, "steamapps", "appmanifest_" + id + ".acf"), "\"AppState\"\n{\n\t\"name\"\t\t\"" + name + "\"\n\t\"StateFlags\"\t\t\"" + state + "\"\n\t\"installdir\"\t\t\"" + folder + "\"\n}");
+        // Unreal: a small starter on top, the real program in Binaries, and bigger things that are not the game.
+        file(@"Unreal\Unreal.exe", 10); file(@"Unreal\Unreal\Binaries\Win64\Unreal-Win64-Shipping.exe", 50); file(@"Unreal\Engine\Extras\Redist\vc_redist.x64.exe", 90); file(@"Unreal\Engine\Binaries\Win64\CrashReportClient.exe", 90);
+        // Unity: the game is the one with a data folder.
+        file(@"Uni\UNI GAME.exe", 5); file(@"Uni\UNI GAME_Data\level0", 1); file(@"Uni\start_protected_game.exe", 40); file(@"Uni\UnityCrashHandler64.exe", 40); file(@"Uni\tool.exe", 60);
+        file(@"Other\bin\x64\other.exe", 5); file(@"Other\bin\x64\bigger.exe", 70);
+        file(@"Engine7\bin\seven.exe", 5); file(@"Engine7\launcher.exe", 50);
+        file(@"Seen\a.exe", 5); file(@"Seen\b.exe", 50); file(@"Seen\SeenLauncher.exe", 50);
+        Directory.CreateDirectory(Path.Combine(common, "Empty"));
+        app("1", "Unreal\u2122 Thing", "Unreal", 4); app("2", "Uni \\\"Game\\\"", "Uni", 6); app("3", "Other", "Other", 4); app("4", "Seen", "Seen", 4); app("5", "Half", "Engine7", 1026);
+        app("6", "Steamworks Common Redistributables", "Engine7", 4); app("7", "Gone", "Gone", 4); app("8", "Empty", "Empty", 4); app("9", "Crosshair X", "Engine7", 4);
+        File.WriteAllText(Path.Combine(root, "steamapps", "appmanifest_10.acf"), "broken");
+        string seen = Path.Combine(common, @"Seen\a.exe"), launcher = Path.Combine(common, @"Seen\SeenLauncher.exe"), alone = Path.Combine(common, @"Engine7\bin\seven.exe");
+        List<Games.Game> found = Games.Join(Games.SteamLibrary(root), new[] { seen, seen.ToUpperInvariant(), launcher, alone }, x => false);
+        Check(string.Join("|", found.Select(g => g.Name + "=" + Path.GetFileName(g.Exe))) == "Other=other.exe|Seen=a.exe|seven=seven.exe|Uni \"Game\"=UNI GAME.exe|Unreal Thing=Unreal-Win64-Shipping.exe", "games: the right program for each, without starters, launchers, tools and unfinished downloads");
+        Check(Games.Join(Games.SteamLibrary(root), new[] { launcher }, x => x == launcher).Count(g => g.Exe == launcher) == 1, "games: one that already has the setting stays, so it can be undone");
+        string items = Path.Combine(root, "epic"); Directory.CreateDirectory(items);
+        Action<string, string, string, string> item = (n, name, main, half) => File.WriteAllText(Path.Combine(items, n + ".item"), "{\"DisplayName\":\"" + name + "\",\"AppName\":\"" + n + "\",\"MainGameAppName\":\"" + main + "\",\"bIsIncompleteInstall\":" + half + ",\"LaunchExecutable\":\"bin/seven.exe\",\"InstallLocation\":\"" + Path.Combine(common, "Engine7").Replace("\\", "/") + "\"}");
+        item("a", "Seven", "a", "false"); item("b", "Seven Add-on", "a", "false"); item("c", "Half", "c", "true"); File.WriteAllText(Path.Combine(items, "d.item"), "{");
+        List<Games.Game> epic = Games.Epic(items);
+        Check(epic.Count == 1 && epic[0].Name == "Seven" && epic[0].Exe == alone, "games: Epic, without add-ons and unfinished downloads");
+        Check(new[] { "Riot Client", "Riot Vanguard", "Battlestate Games Launcher 15.2", "Ubisoft Connect", "EA app", "Battle.net", "", null }.All(n => !Games.IsGame(n)) && new[] { "VALORANT", "Teamfight Tactics", "RV There Yet?", "Overwatch 2" }.All(Games.IsGame), "games: launchers are not games");
+    }
+
     static List<RestorePoint> Points()
     {
         long t = new DateTime(2026, 12, 24, 0, 46, 42, DateTimeKind.Utc).Ticks;
@@ -684,6 +745,16 @@ static class Tests
         Check(got.Count == 3 && got[0].Ours && !got[1].Ours && got[1].Name == "Windows Update – è" && got[2].Ticks == Points()[2].Ticks && got[2].Type == 0, "restore points: the list arrives whole");
         e.Elevate = j => RestorePoints.Send(j.Signal, () => Enumerable.Range(0, 900).Select(i => new RestorePoint { Name = new string('\u20AC', 200) }).ToList());
         Check(RestorePoints.Load(e).Count == 500, "restore points: a very long list does not block");
+        // Deleting: by number and time, only what was asked, and what Windows refuses stays in the list.
+        List<RestorePoint> store = Points(); List<uint> calls = new List<uint>();
+        Func<List<string>, List<RestorePoint>> del = ids => RestorePoints.Remove(ids, () => store.ToList(), n => { calls.Add(n); if (n == 7) return 13; store.RemoveAll(p => p.Number == n); return 0; }, 0);
+        e.Elevate = j => { sent = j; return RestorePoints.Send(j.Signal, () => del(j.DeletePoints)); };
+        got = RestorePoints.Load(e, new List<string> { Points()[1].Id, Points()[2].Id });
+        Check(sent.DeletePoints.Count == 2 && !sent.RestorePoint && calls.SequenceEqual(new uint[] { 8, 7 }) && got.Select(p => p.Number).SequenceEqual(new uint[] { 9, 7 }), "restore points: deletes only the chosen ones and reports what is left");
+        calls.Clear(); del(new List<string> { "9:1", "9", "", "7000:" + Points()[0].Ticks });
+        Check(calls.Count == 0 && store.Count == 2, "restore points: a number with another time deletes nothing");
+        int reads = 0; List<RestorePoint> late = RestorePoints.Remove(new List<string> { Points()[0].Id }, () => ++reads < 4 ? Points() : Points().Skip(1).ToList(), n => 0, 2000);
+        Check(late.Count == 2 && reads == 4, "restore points: waits for Windows' list to catch up");
         e.Elevate = j => Engine.Cancelled;
         Check(RestorePoints.Load(e) == null, "restore points: declining gives no list");
         foreach (Func<Job, int> bad in new Func<Job, int>[] { j => RestorePoints.Send(j.Signal, () => { throw new InvalidOperationException(); }), j => Engine.BitTweakFailed, j => RestorePoints.Send(@"Local\Other", Points) })
@@ -749,7 +820,7 @@ static class Tests
         try
         {
             Txt.Italian = false;
-            if (part == "engine") { EngineTests(); FailureTests(); UnpluggedTests(); PlanTests(); NewTweakTests(); ToolTests(); TokenTests(); StartupTests(); PointTests(); }
+            if (part == "engine") { EngineTests(); FailureTests(); UnpluggedTests(); PlanTests(); NewTweakTests(); ToolTests(); TokenTests(); StartupTests(); PointTests(); GameTests(); }
             else if (part == "scan") RealScan();
             else
             {

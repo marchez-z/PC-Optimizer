@@ -1,8 +1,8 @@
-# PC Optimizer (0.15, test version)
+# PC Optimizer (0.17, test version)
 
 Scans a Windows 11 PC, shows which gaming settings can be improved, and applies the level you choose with one button. English and Italian.
 
-**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.15/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.15/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
+**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.17/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.17/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
 
 ## Use it
 
@@ -28,7 +28,7 @@ Some things are never part of a level and are only changed if you tick them: Fas
 - **More**, under every setting, explains what it does, what to expect, its downside, and what tests and forum users report. A link opens the source in the browser.
 - **Search** (Ctrl+F) finds a setting in any section.
 - **History** lists every apply and undo with its values, or the reason it failed. **Copy report** puts the PC's parts, settings and recent history on the clipboard for a chat. It leaves out names, games and startup apps.
-- **Restore points** lists Windows' restore points after asking for permission, marks the ones made by this app, and opens System Restore. It never deletes any.
+- **Restore points** lists Windows' restore points after asking for permission, marks the ones made by this app, and opens System Restore. It can delete the ones you tick, after a confirmation; it never deletes any by itself.
 - **Profiles** saves the active and ticked settings to a file for a friend. Loading one only ticks settings; nothing changes until **Apply**. **Chris Titus' recommendations** ticks what the app covers of the Standard preset in his [WinUtil](https://github.com/ChrisTitusTech/winutil).
 - **Reapply** appears on the Home page when Windows or another program changed a setting back.
 - **Restart now** appears on the result page when a setting needs a restart. It asks first.
@@ -45,7 +45,7 @@ The app keeps its files in `%LOCALAPPDATA%\PCOptimizer`: `undo`, `history.txt`, 
 - **Network and ping:** update sharing, Wi-Fi and wired power saving
 - **Lighter Windows:** End task, widgets, Edge in the background, transparency, animations, Fast Startup, folder discovery, classic right-click menu, motherboard programs (WPBT)
 - **Privacy and ads:** suggested apps, tips and offers, advertising ID, web results, diagnostic data, telemetry service, activity history, app tracking, typing and voice data, feedback requests, location, AI in Notepad and Recall
-- **Games:** which ones always use the faster graphics card, only on PCs with two graphics cards
+- **Games:** which ones always use the faster graphics card, only on PCs with two graphics cards. Finds games from Steam, Epic, GOG, Riot, Battlestate, Blizzard, EA, Rockstar and Ubisoft, and any other game Windows has seen running
 - **Startup apps:** classic programs and Microsoft Store apps, including the ones already off; antivirus, anti-cheat, hardware and cloud programs carry a warning
 - **Do it yourself:** RAM speed, in-game latency, mouse polling, Resizable BAR, widgets, disk clean-up, Memory Integrity
 
