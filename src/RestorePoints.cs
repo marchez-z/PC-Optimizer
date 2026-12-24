@@ -16,6 +16,9 @@ using System.Web.Script.Serialization;
 
 namespace PCOptimizer
 {
+    /// Why Windows made no restore point.
+    public enum PointProblem { Other, Off, Policy, Service, Space, Busy, SafeMode, Unconfirmed, Stopped }
+
     public class RestorePoint
     {
         public uint Number;
@@ -58,6 +61,8 @@ namespace PCOptimizer
                 foreach (ManagementObject o in s.Get())
                 {
                     string name = Convert.ToString(o["Description"]);
+                    // One damaged entry must not hide the others.
+                    if (o["CreationTime"] == null || o["SequenceNumber"] == null) continue;
                     all.Add(new RestorePoint { Number = Convert.ToUInt32(o["SequenceNumber"]), Type = Convert.ToInt32(o["RestorePointType"]), Name = name.Length > 200 ? name.Substring(0, 200) : name,
                         Ticks = ManagementDateTimeConverter.ToDateTime(Convert.ToString(o["CreationTime"])).ToUniversalTime().Ticks });
                 }
@@ -68,7 +73,91 @@ namespace PCOptimizer
         {
             ManagementScope scope = new ManagementScope(@"\\.\root\default");
             scope.Connect();
-            return Read(scope);
+            bool justMade = false;
+            try { justMade = Created(DateTime.UtcNow.AddMinutes(-3), 0) == true; } catch (Exception) { }
+            object last = justMade ? new RegValue { Hive = Microsoft.Win32.RegistryHive.LocalMachine, Path = SettingsKey, Name = "LastIndex" }.Read() : null;
+            return Fresh(() => Read(scope), last is int ? (uint)(int)last : 0, 6000);
+        }
+
+        /// Windows' list can miss a restore point made a moment ago, so wait for that number for a while.
+        public static List<RestorePoint> Fresh(Func<List<RestorePoint>> read, uint newest, int waitMs)
+        {
+            for (int waited = 0; ; waited += 500)
+            {
+                List<RestorePoint> now = read();
+                if (newest == 0 || waited >= waitMs || now.Any(p => p.Number >= newest)) return now;
+                Thread.Sleep(500);
+            }
+        }
+
+        // ----- when Windows cannot make one -----
+
+        public const int Disabled = 1058;
+        const string SettingsKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore";
+        static object Machine(string path, string name) { return new RegValue { Hive = Microsoft.Win32.RegistryHive.LocalMachine, Path = path, Name = name }.Read(); }
+        static bool Is(object value, int number) { return value is int && (int)value == number; }
+
+        /// Turned off by whoever manages this PC.
+        public static bool ByPolicy() { return Is(Machine(@"SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore", "DisableSR"), 1); }
+        /// A hint only, because the real answer needs an administrator.
+        public static bool LooksOff() { try { return Is(Machine(SettingsKey, "RPSessionInterval"), 0) && !ByPolicy(); } catch (Exception) { return false; } }
+
+        /// Windows returns either a plain error number or the same number inside an HRESULT.
+        public static int Plain(object code)
+        {
+            uint c = Convert.ToUInt32(code);
+            return (c & 0xFFFF0000) == 0x80070000 ? (int)(c & 0xFFFF) : unchecked((int)c);
+        }
+
+        public static PointProblem Why(int code, bool policy, bool service)
+        {
+            switch (code)
+            {
+                case Disabled: return policy ? PointProblem.Policy : service ? PointProblem.Service : PointProblem.Off;
+                case 112: case unchecked((int)0x8004231F): return PointProblem.Space;
+                case 1460: case unchecked((int)0x80042316): return PointProblem.Busy;
+                case 10: case 1084: return PointProblem.SafeMode;
+                default: return PointProblem.Other;
+            }
+        }
+
+        /// What the elevated copy returns: bits 4 to 7 say why, bits 8 to 23 carry Windows' number.
+        public static int Failure(int code)
+        {
+            bool policy = false, service = false;
+            try { policy = ByPolicy(); service = new[] { "VSS", "swprv" }.Any(s => Is(Machine(@"SYSTEM\CurrentControlSet\Services\" + s, "Start"), 4)); } catch (Exception) { }
+            return Engine.BitRestoreFailed | (int)Why(code, policy, service) << 4 | (code & 0xFFFF) << 8;
+        }
+
+        static string Drive { get { return Path.GetPathRoot(Environment.SystemDirectory).TrimEnd('\\'); } }
+
+        public static string Explain(PointProblem problem, int code)
+        {
+            switch (problem)
+            {
+                case PointProblem.Off: return Txt.T("System Protection is off for drive ", "Protezione sistema è disattivata per l'unità ") + Drive + Txt.T(" so Windows cannot create restore points.", " quindi Windows non può creare punti di ripristino.");
+                case PointProblem.Policy: return Txt.T("A policy on this PC turns restore points off. Only whoever manages the PC can change that.", "Un criterio su questo PC disattiva i punti di ripristino. Può cambiarlo solo chi gestisce il PC.");
+                case PointProblem.Service: return Txt.T("The Windows service \"Volume Shadow Copy\" is disabled, perhaps by another optimizer, so restore points cannot be created. Set it back to Manual in Services.", "Il servizio di Windows \"Copia shadow del volume\" è disabilitato, forse da un altro programma di ottimizzazione, quindi non si possono creare punti di ripristino. Riportalo su Manuale in Servizi.");
+                case PointProblem.Space: return Txt.T("There is not enough space for a restore point. Free some space on drive ", "Non c'è abbastanza spazio per un punto di ripristino. Libera spazio sull'unità ") + Drive;
+                case PointProblem.Busy: return Txt.T("Windows is busy with another restore point or backup. Try again in a few minutes.", "Windows sta già creando un punto di ripristino o un backup. Riprova tra qualche minuto.");
+                case PointProblem.SafeMode: return Txt.T("Restore points cannot be created in safe mode.", "In modalità provvisoria non si possono creare punti di ripristino.");
+                case PointProblem.Unconfirmed: return Txt.T("Windows did not confirm that it created a restore point.", "Windows non ha confermato di aver creato un punto di ripristino.");
+                case PointProblem.Stopped: return Txt.T("The administrator part was stopped before it finished, perhaps by an antivirus. It is not certain that a restore point exists.", "La parte con i permessi di amministratore è stata interrotta, forse da un antivirus. Non è certo che esista un punto di ripristino.");
+                default: return Txt.T("Windows could not create a restore point", "Windows non è riuscito a creare un punto di ripristino") + (code == 0 ? "." : Txt.T(" (error ", " (errore ") + code + ").");
+            }
+        }
+
+        /// Windows creates nothing when there already is one from the last 24 hours, unless this value is 0.
+        public static RegValue DailyLimit() { return new RegValue { Hive = Microsoft.Win32.RegistryHive.LocalMachine, Path = SettingsKey, Name = "SystemRestorePointCreationFrequency" }; }
+
+        /// Lifts that limit only while the work runs, then puts it back exactly as it was.
+        public static void WithoutLimit(RegValue limit, Action work)
+        {
+            string was = null;
+            try { was = limit.Encode(); limit.Write(0, Microsoft.Win32.RegistryValueKind.DWord); }
+            catch (Exception) { } // then Windows may skip the new one, and the app says so
+            try { work(); }
+            finally { if (was != null) limit.Decode(was); }
         }
 
         [DllImport("SrClient.dll")] static extern int SRRemoveRestorePoint(int number);

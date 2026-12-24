@@ -85,13 +85,19 @@ namespace PCOptimizer
         static int Now(string d) { return Native.CurrentMode(d).dmDisplayFrequency; }
         static int Best(string d) { return Native.SameResolutionModes(d).Select(m => m.dmDisplayFrequency).DefaultIfEmpty(0).Max(); }
         // 143 and 144 or 59 and 60 are the same mode rounded differently.
-        static bool Low(string d) { return Best(d) - Now(d) > 2; }
+        // A rate Windows changes by itself cannot be put back by undo, so it is left alone.
+        static bool Low(string d) { return Best(d) - Now(d) > 2 && !Dynamic().Contains(d); }
+        static List<string> Dynamic() { try { return Native.DynamicDisplays(); } catch (Exception) { return new List<string>(); } }
 
-        public class Seen { public int Now, Best; public bool Low { get { return Best - Now > 2; } } }
+        public class Seen { public string At; public int Now, Best; public bool Low { get { return Best - Now > 2; } } }
         /// Listing the modes is slow, so a scan starts it early. Used once: every later look is fresh.
         public static Task<List<Seen>> Ahead;
         List<Seen> seen;
-        public static List<Seen> Look() { return Native.Displays().Select(d => new Seen { Now = Now(d), Best = Best(d) }).ToList(); }
+        public static List<Seen> Look()
+        {
+            List<string> own = Dynamic();
+            return Native.Displays().Select(d => new Seen { At = d, Now = Now(d), Best = own.Contains(d) ? Now(d) : Best(d) }).ToList();
+        }
 
         public override bool IsOn()
         {
@@ -102,11 +108,28 @@ namespace PCOptimizer
         }
         public override string Current()
         {
-            return string.Join("   ", (seen ?? Look()).Select((m, i) => "Monitor " + (i + 1) + ": " + m.Now + " Hz" + (m.Low ? Txt.T(", can do ", ", può arrivare a ") + m.Best + " Hz" : "")));
+            return string.Join("   ", (seen ?? Look()).Select(m => Label(m.At) + ": " + m.Now + " Hz" + (m.Low ? Txt.T(", can do ", ", può arrivare a ") + m.Best + " Hz" : "")));
         }
-        protected override string Label(string key) { return key.Replace(@"\\.\DISPLAY", "Monitor "); }
+        protected override string Label(string key) { return key.Split('|')[0].Replace(@"\\.\DISPLAY", "Monitor "); }
         protected override string Show(string value) { return value + " Hz"; }
-        public override Dictionary<string, string> Capture() { return Native.Displays().ToDictionary(d => d, d => Now(d).ToString()); }
+        /// Windows may give the same monitor another number later, so the monitor itself is part of the name.
+        static string Key(string d) { return d + "|" + Native.MonitorAt(d); }
+        static string Monitor(string key) { int i = key.IndexOf('|'); return i < 0 ? "" : key.Substring(i + 1); }
+        /// The name a monitor was saved under, or null. Older versions saved only the number.
+        public static string SavedAs(Dictionary<string, string> saved, string key)
+        {
+            string number = key.Split('|')[0], monitor = Monitor(key);
+            if (saved.ContainsKey(number)) return number;
+            if (monitor == "") return saved.ContainsKey(key) ? key : null;
+            return saved.Keys.FirstOrDefault(k => Monitor(k) == monitor);
+        }
+        public override Dictionary<string, string> Capture() { return Native.Displays().ToDictionary(d => Key(d), d => Now(d).ToString()); }
+        public override bool Restored(Dictionary<string, string> saved, Dictionary<string, string> now) { return now.All(p => { string was = SavedAs(saved, p.Key); return was == null || saved[was] == p.Value; }); }
+        public override string Gone(Dictionary<string, string> saved, Dictionary<string, string> now)
+        {
+            HashSet<string> here = new HashSet<string>(now.Keys.Select(k => SavedAs(saved, k)));
+            return base.Gone(saved.Where(p => !here.Contains(p.Key)).ToDictionary(p => p.Key, p => p.Value), now);
+        }
         public override void Apply()
         {
             Dictionary<string, int> target = Native.Displays().Where(Low).ToDictionary(d => d, Best);
@@ -123,8 +146,8 @@ namespace PCOptimizer
             List<string> other = new List<string>();
             foreach (string d in Native.Displays())
             {
-                string hz;
-                if (!saved.TryGetValue(d, out hz) || Now(d) == int.Parse(hz)) continue;
+                string was = SavedAs(saved, Key(d)), hz = was == null ? null : saved[was];
+                if (hz == null || Now(d) == int.Parse(hz)) continue;
                 // Another monitor may be plugged in there now; the others still get theirs back.
                 if (Native.SameResolutionModes(d).Any(m => m.dmDisplayFrequency == int.Parse(hz))) Native.SetRefresh(d, int.Parse(hz), true);
                 else other.Add(Label(d) + " (" + hz + " Hz)");
@@ -171,11 +194,19 @@ namespace PCOptimizer
         public static List<string> Gpus = new List<string>();
         public static double RamGb;
         public static int RamSpeed, RamType, Build;
-        public static bool Managed, Home;
+        /// Null: this could not be read.
+        public static bool? Managed;
+        public static bool Home;
 
         static IEnumerable<ManagementObject> Query(string q)
         {
-            using (ManagementObjectSearcher s = new ManagementObjectSearcher(q)) return s.Get().Cast<ManagementObject>().ToList();
+            // Without a limit, a damaged Windows would leave the scan running for ever.
+            using (ManagementObjectSearcher s = new ManagementObjectSearcher(q))
+            {
+                s.Options.ReturnImmediately = false;
+                s.Options.Timeout = TimeSpan.FromSeconds(10);
+                return s.Get().Cast<ManagementObject>().ToList();
+            }
         }
 
         static void Try(Action a) { try { a(); } catch (Exception) { } }
@@ -191,17 +222,18 @@ namespace PCOptimizer
                 RamSpeed = m.Min(o => Convert.ToInt32(o["ConfiguredClockSpeed"]));
                 RamType = Convert.ToInt32(m[0]["SMBIOSMemoryType"]);
             });
+            if (RamGb < 0.5) Try(() => RamGb = Native.InstalledGb());
             using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
             {
                 Home = Convert.ToString(k.GetValue("EditionID", "")).StartsWith("Core", StringComparison.Ordinal);
                 Build = int.Parse(Convert.ToString(k.GetValue("CurrentBuildNumber", "0")));
                 Windows = (Build >= 22000 ? "Windows 11 " : "Windows 10 ") + k.GetValue("DisplayVersion", "");
             }
-            // If this cannot be read, treat the PC as managed: scanning still works.
-            Managed = true;
+            Managed = null;
             Try(() =>
             {
-                bool domain = Convert.ToBoolean(Query("SELECT PartOfDomain FROM Win32_ComputerSystem").First()["PartOfDomain"]);
+                bool domain = Native.InDomain();
+                Try(() => domain |= Native.RemotelyManaged());
                 using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\CloudDomainJoin\JoinInfo"))
                     Managed = domain || (k != null && k.SubKeyCount > 0);
             });
@@ -209,17 +241,23 @@ namespace PCOptimizer
 
         public static bool Has(string gpu) { return Gpus.Any(g => g.IndexOf(gpu, StringComparison.OrdinalIgnoreCase) >= 0); }
 
+        /// By name: a card of its own, not graphics built into the processor.
+        public static bool IsCard(string gpu)
+        {
+            return Regex.IsMatch(gpu, @"NVIDIA|Arc\(TM\)|Radeon\s*(\(TM\)\s*)?(RX\s*(M?\d{3,4}|Vega(?!\s+\d+\s+Graphics))|Pro\s+(WX\s*|W|V)?\d{3,4}|R[579]\s+(M|Fury|\d{3})|[56]\d\dX?\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+
         /// A separate graphics card next to the one built into the processor.
         public static bool TwoGpus()
         {
-            bool card = Has("NVIDIA") || Has("Radeon RX") || Has("Arc(TM)");
-            return card && Gpus.Count(g => Regex.IsMatch(g, "NVIDIA|Radeon|Intel", RegexOptions.IgnoreCase)) > 1;
+            return Gpus.Any(IsCard) && Gpus.Count(g => Regex.IsMatch(g, "NVIDIA|Radeon|Intel", RegexOptions.IgnoreCase)) > 1;
         }
 
         /// Why settings must not be changed here, or null.
         public static string ScanOnly()
         {
-            if (Managed) return Txt.T("This PC is managed by an organization, so the app only scans it.", "Questo PC è gestito da un'organizzazione: l'app esegue solo la scansione.");
+            if (Managed == null) return Txt.T("The app could not check whether an organization manages this PC, so it only scans it.", "L'app non ha potuto verificare se il PC è gestito da un'organizzazione: esegue solo la scansione.");
+            if (Managed.Value) return Txt.T("This PC is managed by an organization, so the app only scans it.", "Questo PC è gestito da un'organizzazione: l'app esegue solo la scansione.");
             if (Build < 22000 || Build >= 27000) return Txt.T("This Windows version has not been tested, so the app only scans it.", "Questa versione di Windows non è stata provata: l'app esegue solo la scansione.");
             return null;
         }
@@ -282,6 +320,8 @@ namespace PCOptimizer
             const string adv = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", edge = @"SOFTWARE\Policies\Microsoft\Edge";
             Func<string> laptop = () => Native.HasBattery() ? Txt.T("Laptop: this would add heat and use more battery.", "Portatile: scalderebbe di più e consumerebbe la batteria.") : null;
             const string cdm = @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+            List<uint> scheduling = new List<uint>();
+            try { scheduling = Native.GpuScheduling(); } catch (Exception) { }
             List<Tweak> list = new List<Tweak>
             {
                 new RefreshTweak { Id = "refresh-rate", Section = Section.Fps, Level = Level.Basic,
@@ -297,10 +337,10 @@ namespace PCOptimizer
                     Values = { User(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled", 0, 0) } },
                 new TokenTweak { Id = "windowed-games", Section = Section.Fps, Level = Level.Basic, Store = DirectX(), Token = "SwapEffectUpgradeEnable", Target = "1",
                     Title = new Txt("Optimizations for windowed games", "Ottimizzazioni per i giochi in finestra"),
-                    Why = new Txt("Lower latency for DirectX 10 and 11 games in windowed or borderless mode.", "Meno latenza nei giochi DirectX 10 e 11 in finestra o senza bordi.") },
+                    Why = new Txt("Lower latency for DirectX 10 and 11 games in windowed or borderless mode. Restart the game to use it.", "Meno latenza nei giochi DirectX 10 e 11 in finestra o senza bordi. Riavvia il gioco per usarlo.") },
                 new RegTweak { Id = "suggested-content", Section = Section.Privacy, Level = Level.Basic,
                     Title = new Txt("No suggested apps and ads", "Niente app consigliate e pubblicità"),
-                    Why = new Txt("Stops Windows from installing and suggesting apps. Tidier, but it does not raise FPS.", "Windows non installa né consiglia più app. Più ordine, ma non aumenta gli FPS."),
+                    Why = new Txt("Windows no longer installs promoted apps and shows fewer suggestions. Tidier, but it does not raise FPS.", "Windows non installa più app sponsorizzate e mostra meno suggerimenti. Più ordine, ma non aumenta gli FPS."),
                     Values = { User(cdm, "SilentInstalledAppsEnabled", 0, null), User(cdm, "SystemPaneSuggestionsEnabled", 0, null), User(cdm, "SubscribedContent-338388Enabled", 0, null) } },
 
                 new PowerTweak { Id = "power-plan", Section = Section.Power, Level = Level.Advanced,
@@ -316,13 +356,14 @@ namespace PCOptimizer
                 new RegTweak { Id = "gpu-scheduling", Section = Section.Fps, Level = Level.Ultra, Admin = true, Restart = true,
                     Title = new Txt("Hardware-accelerated GPU scheduling", "Pianificazione GPU con accelerazione hardware"),
                     Why = new Txt("Needed for DLSS Frame Generation. Otherwise results vary, so compare before and after.", "Serve per DLSS Frame Generation. Negli altri casi varia: confronta prima e dopo."),
-                    Values = { new RegValue { Hive = RegistryHive.LocalMachine, Path = @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", Name = "HwSchMode", Target = 2 } } }
+                    Values = { new RegValue { Hive = RegistryHive.LocalMachine, Path = @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", Name = "HwSchMode", Target = 2, Default = scheduling.Any(g => (g & 5) == 5) ? (object)2 : null } },
+                    BlockedBy = () => scheduling.Count > 0 && !scheduling.Any(g => (g & 1) != 0) ? Txt.T("The graphics card or its driver does not support this.", "La scheda video o il suo driver non lo supportano.") : null }
             };
 
             // ----- input lag and controls
             list.Add(new ShortcutPopupTweak { Id = "shortcut-popups", Section = Section.Input, Level = Level.Basic,
                 Title = new Txt("No Sticky Keys popup", "Niente popup dei Tasti permanenti"),
-                Why = new Txt("Pressing Shift five times no longer interrupts your game. Leave it on if you use Sticky Keys.", "Premere Maiusc cinque volte non interrompe più il gioco. Lascialo attivo se usi i Tasti permanenti.") });
+                Why = new Txt("Pressing Shift five times no longer interrupts your game. Do not use this if you need the Sticky Keys shortcut.", "Premere Maiusc cinque volte non interrompe più il gioco. Non usarla se ti serve la scorciatoia dei Tasti permanenti.") });
             list.Add(new RegTweak { Id = "controller-game-bar", Section = Section.Input,
                 Title = new Txt("Controller button does not open Game Bar", "Il pulsante del controller non apre Game Bar"),
                 Why = new Txt("Stops the Xbox button from covering your game. Win+G still opens it.", "Il pulsante Xbox non copre più il gioco. Win+G continua ad aprirla."),
@@ -340,7 +381,7 @@ namespace PCOptimizer
             // ----- power
             list.Add(new PowerSettingTweak { Id = "usb-power-saving", Section = Section.Power, Level = Level.Advanced, Admin = true, Sub = new Guid("2a737441-1930-4402-8d77-b2bebba308a3"), Setting = new Guid("48e6b7a6-50f5-4782-a5d4-53bb8f07e226"),
                 Title = new Txt("USB power saving off", "Risparmio energetico USB disattivato"),
-                Why = new Txt("USB devices no longer go to sleep, which can cause brief dropouts. Only while plugged in.", "I dispositivi USB non vanno più in sospensione, che può causare brevi disconnessioni. Solo con alimentazione collegata.") });
+                Why = new Txt("USB devices no longer go to sleep. Sleeping can cause brief dropouts. Only while plugged in.", "I dispositivi USB non vanno più in sospensione, che può causare brevi disconnessioni. Solo con alimentazione collegata.") });
             list.Add(new PowerSettingTweak { Id = "pcie-power-saving", Section = Section.Power, Level = Level.Advanced, Admin = true, Sub = new Guid("501a4d13-42af-4429-9fd1-a8218c268e20"), Setting = new Guid("ee12f906-d277-404b-b6da-e5fa1a576df5"),
                 Title = new Txt("PCI Express power saving off", "Risparmio energetico PCI Express disattivato"),
                 Why = new Txt("The link to the graphics card and SSD stays awake. Only while plugged in.", "Il collegamento con scheda video e SSD resta attivo. Solo con alimentazione collegata.") });
@@ -383,7 +424,9 @@ namespace PCOptimizer
             list.Add(new RegTweak { Id = "fast-startup", Section = Section.Lighter, Admin = true,
                 Title = new Txt("Fast Startup off", "Avvio rapido disattivato"),
                 Why = new Txt("Every shutdown is a full one, which can fix odd driver problems. The PC starts more slowly.", "Ogni spegnimento è completo e può risolvere strani problemi di driver. Il PC si avvia più lentamente."),
-                Values = { Machine(@"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled", 0) } });
+                Values = { Machine(@"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled", 0) },
+                // Fast Startup is a kind of hibernation, so without that it cannot run, whatever its own switch says.
+                Covered = () => { object on = Machine(@"SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled", 0).Read(); return on is int && (int)on == 0; } });
 
             // ----- privacy and ads
             list.Add(new RegTweak { Id = "tips", Section = Section.Privacy, Level = Level.Basic,
@@ -394,15 +437,18 @@ namespace PCOptimizer
             list.Add(new RegTweak { Id = "advertising-id", Section = Section.Privacy, Level = Level.Basic,
                 Title = new Txt("Advertising ID and personalized offers off", "ID annunci e offerte personalizzate disattivati"),
                 Why = new Txt("Apps cannot use it to follow what you do.", "Le app non possono usarlo per seguire le tue attività."),
-                Values = { User(@"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0, null), User(@"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", 0, null) } });
+                Values = { User(@"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0, null), User(@"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", 0, null),
+                           User(@"Software\Microsoft\Windows\CurrentVersion\Privacy", "PersonalizedOffersEnabled", 0, null) } }); // the name since Windows 11 25H2
             list.Add(new RegTweak { Id = "web-search", Section = Section.Privacy, Admin = true, Restart = true,
                 Title = new Txt("No web results in Start search", "Niente risultati web nella ricerca di Start"),
-                Why = new Txt("Search shows only your apps and files. Reports differ on whether every Windows version respects it.", "La ricerca mostra solo app e file tuoi. Non è certo che tutte le versioni di Windows lo rispettino."),
+                Why = new Txt("Search no longer shows Bing results. Microsoft Store suggestions may stay, and not every Windows version respects it.", "La ricerca non mostra più risultati di Bing. I suggerimenti del Microsoft Store possono restare, e non tutte le versioni di Windows lo rispettano."),
                 Values = { User(@"Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions", 1, null) } });
             list.Add(new RegTweak { Id = "diagnostic-data", Section = Section.Privacy, Admin = true,
                 Title = new Txt("Send only required diagnostic data", "Invia solo i dati di diagnostica obbligatori"),
                 Why = new Txt("Microsoft gets less data about this PC. Settings will say the option is managed by your organization.", "Microsoft riceve meno dati su questo PC. Impostazioni indicherà che l'opzione è gestita dall'organizzazione."),
-                Values = { Machine(@"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 1) } });
+                Values = { Machine(@"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 1) },
+                // 0 sends the same or even less, so it must never be raised to 1.
+                Covered = () => { object now = Machine(@"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 0).Read(); return now is int && (int)now == 0; } });
 
             // ----- from Chris Titus' WinUtil (MIT licence): the parts of his presets that can be undone and lower no protection
             const string policies = @"SOFTWARE\Policies\Microsoft\Windows\";
@@ -416,7 +462,9 @@ namespace PCOptimizer
             list.Add(new RegTweak { Id = "classic-menu", Section = Section.Lighter, Restart = true,
                 Title = new Txt("Classic right-click menu", "Menu classico del tasto destro"),
                 Why = new Txt("Shows every option at once, without \"Show more options\".", "Mostra subito tutte le opzioni, senza \"Mostra altre opzioni\"."),
-                Values = { new RegValue { Hive = RegistryHive.CurrentUser, Path = @"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32", Name = "", Kind = RegistryValueKind.String, Target = "", Prune = 2 } } });
+                Values = { new RegValue { Hive = RegistryHive.CurrentUser, Path = @"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32", Name = "", Kind = RegistryValueKind.String, Target = "", Prune = 2 },
+                           // Needed too since the update of November 2026.
+                           new RegValue { Hive = RegistryHive.CurrentUser, Path = @"Software\Classes\CLSID\{51668040-5e31-4023-bbe3-149163bd80f1}\InprocServer32", Name = "", Kind = RegistryValueKind.String, Target = "", Prune = 2 } } });
             list.Add(new RegTweak { Id = "wpbt", Section = Section.Lighter, Admin = true, Restart = true,
                 Title = new Txt("Block programs built into the motherboard", "Blocca i programmi integrati nella scheda madre"),
                 Why = new Txt("Stops the PC maker from adding its software to Windows at every start. Some laptops use this for theft protection.", "Il produttore non può più aggiungere il suo software a Windows a ogni avvio. Alcuni portatili lo usano per l'antifurto."),
@@ -429,8 +477,9 @@ namespace PCOptimizer
                 Values = { Machine(@"SYSTEM\CurrentControlSet\Services\DiagTrack", "Start", 4) } });
             list.Add(new RegTweak { Id = "activity-history", Section = Section.Privacy, Admin = true,
                 Title = new Txt("Activity history off", "Cronologia attività disattivata"),
-                Why = new Txt("Windows does not record or send which apps and files you open. Settings will say the option is managed by your organization.", "Windows non registra né invia le app e i file che apri. Impostazioni indicherà che l'opzione è gestita dall'organizzazione."),
-                Values = { Machine(policies + "System", "PublishUserActivities", 0), Machine(policies + "System", "UploadUserActivities", 0) } });
+                Why = new Txt("Turns off Windows' own activity history. Recent files in Start and File Explorer stay. Settings will say the option is managed by your organization.", "Disattiva la cronologia attività di Windows. I file recenti in Start ed Esplora file restano. Impostazioni indicherà che l'opzione è gestita dall'organizzazione."),
+                Values = { Machine(policies + "System", "PublishUserActivities", 0), Machine(policies + "System", "UploadUserActivities", 0) },
+                Covered = () => { object feed = Machine(policies + "System", "EnableActivityFeed", 0).Read(); return feed is int && (int)feed == 0; } });
             list.Add(new RegTweak { Id = "app-tracking", Section = Section.Privacy,
                 Title = new Txt("Do not track which apps you open", "Non tenere traccia delle app che apri"),
                 Why = new Txt("Start no longer learns your most used apps, and the Run box forgets past commands.", "Start non impara più le app che usi di più e la finestra Esegui dimentica i comandi precedenti."),
@@ -488,7 +537,8 @@ namespace PCOptimizer
 
         static List<RegValue> WiredAdapters()
         {
-            return Adapters(6).Select(n => new RegValue { Hive = RegistryHive.LocalMachine, Path = NetClass + "\\" + n, Name = "*EEE", Kind = RegistryValueKind.String, Target = "0" })
+            // Many onboard Intel adapters use a name of their own.
+            return Adapters(6).SelectMany(n => new[] { "*EEE", "EEELinkAdvertisement" }.Select(name => new RegValue { Hive = RegistryHive.LocalMachine, Path = NetClass + "\\" + n, Name = name, Kind = RegistryValueKind.String, Target = "0" }))
                 .Where(v => v.Read() is string).ToList();
         }
 
@@ -503,16 +553,25 @@ namespace PCOptimizer
         /// What already has the setting stays in the list, so that it can always be undone.
         static List<Tweak> InstalledGames() { return Games.Find(exe => GpuChoice("", exe).IsOn()).Select(g => (Tweak)GpuChoice(g.Name, g.Exe)).ToList(); }
 
+        /// Games that were changed earlier but no longer show up: another program of the game ran since, or a graphics card is switched off. Undo must stay possible.
+        public static List<Tweak> Forgotten(ICollection<Tweak> shown, IEnumerable<string> undoable)
+        {
+            return undoable.Where(id => id.StartsWith("gpu|", StringComparison.Ordinal) && id.Contains(@":\") && !shown.Any(t => t.Id == id)).Distinct()
+                .Select(id => id.Substring(4)).Select(exe => (Tweak)GpuChoice(Path.GetFileNameWithoutExtension(exe), exe)).ToList();
+        }
+
         static List<Tweak> StartupApps()
         {
             List<Tweak> list = new List<Tweak>();
+            // One unreadable folder or key must not hide the other programs.
+            Action<Action> part = a => { try { a(); } catch (Exception) { } };
             const string run = @"Software\Microsoft\Windows\CurrentVersion\Run";
-            AddRun(list, RegistryHive.CurrentUser, run, "Run");
-            AddRun(list, RegistryHive.LocalMachine, run, "Run");
-            AddRun(list, RegistryHive.LocalMachine, @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "Run32");
-            AddFolder(list, RegistryHive.CurrentUser, Environment.SpecialFolder.Startup);
-            AddFolder(list, RegistryHive.LocalMachine, Environment.SpecialFolder.CommonStartup);
-            try { AddStore(list); } catch (Exception) { } // the others are still worth showing
+            part(() => AddRun(list, RegistryHive.CurrentUser, run, "Run"));
+            part(() => AddRun(list, RegistryHive.LocalMachine, run, "Run"));
+            part(() => AddRun(list, RegistryHive.LocalMachine, @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "Run32"));
+            part(() => AddFolder(list, RegistryHive.CurrentUser, Environment.SpecialFolder.Startup));
+            part(() => AddFolder(list, RegistryHive.LocalMachine, Environment.SpecialFolder.CommonStartup));
+            part(() => AddStore(list));
             // First the ones that still start.
             return list.OrderBy(t => t.IsOn()).ThenBy(t => t.Title.ToString(), StringComparer.OrdinalIgnoreCase).ToList();
         }
@@ -545,7 +604,23 @@ namespace PCOptimizer
         {
             string dir = Environment.GetFolderPath(folder);
             if (Directory.Exists(dir)) foreach (string f in Directory.GetFiles(dir).Where(f => !f.EndsWith("desktop.ini", StringComparison.OrdinalIgnoreCase)))
-                Add(list, hive, "StartupFolder", Path.GetFileName(f), Path.GetFileNameWithoutExtension(f), f);
+                Add(list, hive, "StartupFolder", Path.GetFileName(f), Path.GetFileNameWithoutExtension(f), Target(f));
+        }
+
+        /// The program a shortcut opens, or the file itself.
+        static string Target(string file)
+        {
+            if (!file.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return file;
+            object shell = null, link = null;
+            try
+            {
+                shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                link = shell.GetType().InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { file });
+                string target = link.GetType().InvokeMember("TargetPath", System.Reflection.BindingFlags.GetProperty, null, link, null) as string;
+                return string.IsNullOrEmpty(target) ? file : target;
+            }
+            catch (Exception) { return file; }
+            finally { foreach (object o in new[] { link, shell }) if (o != null) System.Runtime.InteropServices.Marshal.ReleaseComObject(o); }
         }
 
         static void AddStore(List<Tweak> list)
@@ -602,11 +677,11 @@ namespace PCOptimizer
                             : new Txt("Compare it with the speed your RAM was sold with. If they match, there is nothing to do.", "Confrontala con la velocità dichiarata della tua RAM. Se coincide, non serve fare nulla.") });
 
             string cap = "";
-            try { int hz = Native.Displays().Max(d => Native.CurrentMode(d).dmDisplayFrequency); cap = (hz - 3) + " FPS"; } catch (Exception) { }
+            try { int hz = Native.Displays().Max(d => Native.CurrentMode(d).dmDisplayFrequency); if (hz > 30) cap = (hz - 3) + " FPS"; } catch (Exception) { }
             string tech = Hardware.Has("NVIDIA") ? "NVIDIA Reflex" : Hardware.Has("Radeon") ? "AMD Anti-Lag" : Hardware.Has("Intel") ? "Intel XeLL" : "Reflex / Anti-Lag";
             g.Add(new Guide { Id = "guide-latency", Title = new Txt("Low latency inside your games", "Bassa latenza nei giochi"), Status = tech,
-                Text = new Txt("Turn on " + tech + " in each game that offers it. With G-SYNC or FreeSync, also cap the game at about " + cap + ".", "Attiva " + tech + " nei giochi che lo offrono. Con G-SYNC o FreeSync, limita anche il gioco a circa " + cap + ".") });
-            g.Add(new Guide { Id = "guide-polling", Title = new Txt("Mouse polling rate", "Frequenza di polling del mouse"), Status = "1000 Hz",
+                Text = new Txt("Turn on " + tech + " in each game that offers it." + (cap == "" ? "" : " With G-SYNC or FreeSync, also cap the game at about " + cap + "."), "Attiva " + tech + " nei giochi che lo offrono." + (cap == "" ? "" : " Con G-SYNC o FreeSync, limita anche il gioco a circa " + cap + ".")) });
+            g.Add(new Guide { Id = "guide-polling", Title = new Txt("Mouse polling rate", "Frequenza di polling del mouse"), Status = Txt.T("Aim for 1000 Hz", "Ideale: 1000 Hz"),
                 Text = new Txt("Set 1000 Hz in your mouse software. That is a report every 1 ms, against 8 ms at 125 Hz.", "Imposta 1000 Hz nel software del mouse: un segnale ogni 1 ms, contro 8 ms a 125 Hz.") });
             g.Add(new Guide { Id = "guide-rebar", Title = new Txt("Resizable BAR", "Resizable BAR"), Status = "BIOS",
                 Text = new Txt("Enable \"Resizable BAR\" and \"Above 4G Decoding\" in the BIOS if your graphics card supports them.", "Attiva \"Resizable BAR\" e \"Above 4G Decoding\" nel BIOS se la scheda video li supporta.") });
@@ -624,7 +699,8 @@ namespace PCOptimizer
             string ac = Hardware.AntiCheat();
             g.Add(new Guide { Id = "guide-memory-integrity", Title = new Txt("Memory Integrity", "Integrità della memoria"), Status = hvci is int && (int)hvci == 1 ? Txt.T("On", "Attiva") : Txt.T("Off", "Disattivata"),
                 Link = "windowsdefender://coreisolation", LinkText = new Txt("Open Windows Security", "Apri Sicurezza di Windows"),
-                Text = ac != null ? new Txt("Leave it on: " + ac + " is installed and may require it. The app never changes this one.", "Lasciala attiva: " + ac + " è installato e può richiederla. L'app non la modifica mai.")
+                Text = ac != null && !(hvci is int && (int)hvci == 1) ? new Txt(ac + " is installed, and it or some games may need this on. The app never changes this one.", ac + " è installato e, come alcuni giochi, può richiederla attiva. L'app non la modifica mai.")
+                     : ac != null ? new Txt("Leave it on: " + ac + " is installed and may require it. The app never changes this one.", "Lasciala attiva: " + ac + " è installato e può richiederla. L'app non la modifica mai.")
                                   : new Txt("Protects against malicious drivers and usually costs a few percent of FPS, more in some games. Some anti-cheats need it. The app never changes it.", "Protegge da driver dannosi e costa di solito qualche punto percentuale di FPS, di più in alcuni giochi. Alcuni anti-cheat la richiedono. L'app non la modifica mai.") });
             return g;
         }

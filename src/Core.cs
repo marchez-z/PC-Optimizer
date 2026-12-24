@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Management;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
@@ -51,6 +52,8 @@ namespace PCOptimizer
         /// What to confirm before it is applied, or null.
         public virtual string Warning() { return null; }
         public bool Warns;
+        /// Whether these readings mean that undo has nothing left to do.
+        public virtual bool Restored(Dictionary<string, string> saved, Dictionary<string, string> now) { return Engine.Same(saved, now); }
         /// False when there would be nothing to put back.
         public virtual bool CanUndo(Dictionary<string, string> saved) { return true; }
         public abstract bool IsOn();
@@ -177,12 +180,15 @@ namespace PCOptimizer
     {
         public List<RegValue> Values = new List<RegValue>();
         public Func<string> BlockedBy;
+        /// Another setting that already does the same or more; then this one is left alone.
+        public Func<bool> Covered;
         /// Runs after a change, for settings that open programs must be told about.
         public Action After;
         public override string Blocked() { return BlockedBy == null ? null : BlockedBy(); }
 
         public override bool IsOn()
         {
+            if (Covered != null && Covered()) return true;
             return Values.Count > 0 && Values.All(v => { object now = v.Read() ?? v.Default; return now != null && (v.Kind != RegistryValueKind.DWord || now is int) && now.ToString() == v.Target.ToString(); });
         }
 
@@ -209,6 +215,15 @@ namespace PCOptimizer
         public readonly string Dir;
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
         public Journal(string dir) { Dir = dir; }
+
+        /// Names of everything that can still be undone.
+        public List<string> Ids()
+        {
+            List<string> ids = new List<string>();
+            if (Directory.Exists(Dir)) foreach (string file in Directory.GetFiles(Dir, "*.json"))
+                try { Entry e = json.Deserialize<Entry>(File.ReadAllText(file, Encoding.UTF8)); if (e != null && e.Id != null) ids.Add(e.Id); } catch (Exception) { }
+            return ids;
+        }
 
         string FileFor(string id)
         {
@@ -278,6 +293,10 @@ namespace PCOptimizer
     {
         public List<Result> Results = new List<Result>();
         public bool Cancelled, RestoreFailed, RestoreRecent, RestoreMade, RestoreSkipped;
+        /// No restore point could be made, so nothing was changed at all.
+        public bool RestoreStopped;
+        public PointProblem Problem;
+        public int ProblemCode;
         public bool NeedsRestart { get { return Results.Any(r => r.Outcome == Outcome.Done && r.Tweak.Restart); } }
         public int Count(Outcome o) { return Results.Count(r => r.Outcome == o); }
     }
@@ -285,7 +304,7 @@ namespace PCOptimizer
     /// Work handed to the elevated copy of the program. It names tweaks; it never carries registry paths.
     public class Job
     {
-        public bool Undo, RestorePoint, ListPoints;
+        public bool Undo, RestorePoint, TurnOnProtection, ListPoints;
         public string JournalDir, Sid, Signal;
         public List<string> Ids, DeletePoints;
         /// Told when permission was given, and after each finished step. Not part of what is handed over.
@@ -325,7 +344,7 @@ namespace PCOptimizer
             return flags;
         }
 
-        static bool Same(Dictionary<string, string> a, Dictionary<string, string> b)
+        public static bool Same(Dictionary<string, string> a, Dictionary<string, string> b)
         {
             // Compare what exists on both sides: a monitor or adapter may have been unplugged.
             return a.All(p => { string v; return !b.TryGetValue(p.Key, out v) || v == p.Value; });
@@ -355,12 +374,13 @@ namespace PCOptimizer
             catch (Exception e) { Log(action, null, e); throw; }
         }
 
-        public RunReport Apply(List<Tweak> tweaks, bool restorePoint) { return Logged("apply", () => DoApply(tweaks, restorePoint)); }
+        public RunReport Apply(List<Tweak> tweaks, bool restorePoint, bool turnOnProtection = false) { return Logged("apply", () => DoApply(tweaks, restorePoint, turnOnProtection)); }
         public RunReport Undo(List<Tweak> tweaks) { return Logged("undo", () => DoUndo(tweaks)); }
 
         static string AdminError(Tweak t, int flags)
         {
-            return t.Admin && (flags & BitTweakFailed) != 0 && flags >> 8 != 0 ? Txt.T("Windows error ", "Errore di Windows ") + (flags >> 8) + (flags >> 8 == 5 ? Txt.T(" (access denied)", " (accesso negato)") : "") + ". " : "";
+            // The elevated copy reports only the first one, so it may belong to another setting of the same run.
+            return t.Admin && (flags & BitTweakFailed) != 0 && flags >> 8 != 0 ? Txt.T("First Windows error: ", "Primo errore di Windows: ") + (flags >> 8) + (flags >> 8 == 5 ? Txt.T(" (access denied)", " (accesso negato)") : "") + ". " : "";
         }
 
         /// Puts the undo data back as it was before this run, but only for a setting that really did not change.
@@ -375,7 +395,7 @@ namespace PCOptimizer
             catch (Exception) { } // too much undo data is harmless, too little is not
         }
 
-        RunReport DoApply(List<Tweak> tweaks, bool restorePoint)
+        RunReport DoApply(List<Tweak> tweaks, bool restorePoint, bool turnOnProtection)
         {
             RunReport rep = new RunReport();
             List<Tweak> ready = new List<Tweak>();
@@ -405,7 +425,7 @@ namespace PCOptimizer
             Steps steps = new Steps(Progress, names);
             if (ready.Count > 0 && (admin.Count > 0 || restorePoint))
             {
-                try { flags = Ask(new Job { Ids = admin, RestorePoint = restorePoint, JournalDir = Journal.Dir }, steps); }
+                try { flags = Ask(new Job { Ids = admin, RestorePoint = restorePoint, TurnOnProtection = turnOnProtection, JournalDir = Journal.Dir }, steps); }
                 catch { foreach (Tweak t in ready) Forget(t, before[t.Id], earlier[t.Id]); throw; }
                 if (flags == Cancelled)
                 {
@@ -415,6 +435,19 @@ namespace PCOptimizer
                 }
                 // A copy that was killed never said whether the restore point exists.
                 rep.RestoreFailed = restorePoint && (flags & (BitRestoreFailed | BitFinished)) != BitFinished;
+                if (rep.RestoreFailed)
+                {
+                    bool finished = (flags & BitFinished) != 0;
+                    rep.Problem = finished ? (PointProblem)(flags >> 4 & 15) : PointProblem.Stopped;
+                    rep.ProblemCode = finished ? flags >> 8 & 0xFFFF : 0;
+                    if (finished)
+                    {
+                        foreach (Tweak t in ready) Forget(t, before[t.Id], earlier[t.Id]);
+                        rep.Results.Clear();
+                        rep.RestoreStopped = true;
+                        return rep;
+                    }
+                }
                 rep.RestoreRecent = (flags & BitRestoreRecent) != 0;
                 rep.RestoreMade = restorePoint && !rep.RestoreFailed && !rep.RestoreRecent;
             }
@@ -475,7 +508,8 @@ namespace PCOptimizer
                 {
                     Dictionary<string, string> now = t.Capture();
                     if (before.ContainsKey(t.Id)) r.Proof = t.Proof(before[t.Id], now);
-                    if (e == null && Same(Journal.Load(t.Id), now))
+                    // What Windows holds now decides, even if a step on the way failed.
+                    if (t.Restored(Journal.Load(t.Id), now))
                     {
                         r.Outcome = Outcome.Done;
                         r.Proof = (r.Proof + " " + t.Gone(Journal.Load(t.Id), now)).Trim();
@@ -511,13 +545,17 @@ namespace PCOptimizer
             if (job.Signal == null) job.Signal = SignalPrefix + Guid.NewGuid().ToString("N");
             // .NET reads this file before the program starts, so it could make the elevated copy run something else.
             if (File.Exists(Process.GetCurrentProcess().MainModule.FileName + ".config"))
-                throw new InvalidOperationException(Txt.T("There is an unknown file next to the app: PCOptimizer.exe.config. It does not belong there. Delete it, or extract the app again into an empty folder.", "Accanto all'app c'è un file sconosciuto: PCOptimizer.exe.config. Non dovrebbe esserci. Eliminalo, oppure estrai di nuovo l'app in una cartella vuota."));
+                throw new InvalidOperationException(Path.GetFileName(Process.GetCurrentProcess().MainModule.FileName) + ".config" + Txt.T(": this unknown file is next to the app. It does not belong there. Delete it, or extract the app again into an empty folder.", ": questo file sconosciuto è accanto all'app. Non dovrebbe esserci. Eliminalo, oppure estrai di nuovo l'app in una cartella vuota."));
             string arg = Convert.ToBase64String(Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(job)));
             ProcessStartInfo si = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, "--elevated " + arg) { Verb = "runas", UseShellExecute = true };
             try
             {
                 // The elevated copy releases the semaphore once per finished step.
-                using (Semaphore finished = new Semaphore(0, 10000, job.Signal))
+                // Another administrator's account may be the one that gives permission, and it must be able to report too.
+                SemaphoreSecurity who = new SemaphoreSecurity();
+                foreach (IdentityReference id in new IdentityReference[] { new SecurityIdentifier(job.Sid), new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null) }) who.AddAccessRule(new SemaphoreAccessRule(id, SemaphoreRights.FullControl, AccessControlType.Allow));
+                bool fresh;
+                using (Semaphore finished = new Semaphore(0, 10000, job.Signal, out fresh, who))
                 using (Process p = Process.Start(si))
                 {
                     job.Started();
@@ -554,13 +592,21 @@ namespace PCOptimizer
         public static bool StartedAsAdministrator()
         {
             object uac = new RegValue { Hive = RegistryHive.LocalMachine, Path = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", Name = "EnableLUA" }.Read();
+            // The built-in Administrator account runs everything this way, so "open it normally" would make no sense.
+            using (WindowsIdentity me = WindowsIdentity.GetCurrent()) if (me.User.Value.EndsWith("-500")) return false;
             return IsElevated() && !(uac is int && (int)uac == 0);
         }
 
         public static int Execute(Job job, List<Tweak> known)
         {
             int flags = BitFinished;
-            if (job.RestorePoint) { flags |= CreateRestorePoint(); job.Step(); }
+            if (job.RestorePoint)
+            {
+                flags |= CreateRestorePoint(job.TurnOnProtection);
+                job.Step();
+                // It was asked for as a safety net: without it nothing may be changed.
+                if ((flags & BitRestoreFailed) != 0) return flags;
+            }
             Journal journal = new Journal(job.JournalDir);
             foreach (string id in job.Ids)
             {
@@ -573,42 +619,72 @@ namespace PCOptimizer
                 catch (Exception e)
                 {
                     // The exit code is the only way back: bits 8 to 23 carry the first Windows error.
-                    Win32Exception w = e as Win32Exception;
-                    if ((flags & BitTweakFailed) == 0) flags |= BitTweakFailed | ((w != null ? w.NativeErrorCode : e.HResult) & 0xFFFF) << 8;
+                    if ((flags & BitTweakFailed) == 0) flags |= BitTweakFailed | WindowsError(e) << 8;
                 }
                 job.Step();
             }
             return flags;
         }
 
-        static uint LastRestorePoint(ManagementScope scope) { return RestorePoints.Read(scope).Select(p => p.Number).DefaultIfEmpty().Max(); }
+        /// Windows' own number for what went wrong, or 0 when it was not a Windows error.
+        public static int WindowsError(Exception e)
+        {
+            Win32Exception w = e as Win32Exception;
+            if (w != null) return w.NativeErrorCode & 0xFFFF;
+            if (e is System.Security.SecurityException) return 5;
+            return ((uint)e.HResult & 0xFFFF0000) == 0x80070000 ? e.HResult & 0xFFFF : 0;
+        }
 
-        static int CreateRestorePoint()
+        /// 0, BitRestoreRecent, or BitRestoreFailed with the reason (see RestorePoints.Failure).
+        static int CreateRestorePoint(bool turnOn)
         {
             try
             {
                 ManagementScope scope = new ManagementScope(@"\\.\root\default");
                 scope.Connect();
-                uint before = LastRestorePoint(scope);
                 DateTime start = DateTime.UtcNow.AddSeconds(-1);
+                // Without a limit, a Windows service that hangs would keep the app waiting for ever.
+                InvokeMethodOptions limit = new InvokeMethodOptions { Timeout = TimeSpan.FromMinutes(5) };
                 using (ManagementClass c = new ManagementClass(scope, new ManagementPath("SystemRestore"), null))
                 {
+                    if (turnOn)
+                    {
+                        ManagementBaseObject on = c.GetMethodParameters("Enable");
+                        on["Drive"] = Path.GetPathRoot(Environment.SystemDirectory);
+                        try { on["WaitTillEnabled"] = true; } catch (ManagementException) { } // not on every Windows
+                        int code = RestorePoints.Plain(c.InvokeMethod("Enable", on, limit)["ReturnValue"]);
+                        if (code != 0 && code != 1056) return RestorePoints.Failure(code); // 1056: it was already on
+                    }
                     ManagementBaseObject p = c.GetMethodParameters("CreateRestorePoint");
                     p["Description"] = RestorePoints.OurName;
                     p["RestorePointType"] = 12u;
                     p["EventType"] = 100u;
-                    ManagementBaseObject r = c.InvokeMethod("CreateRestorePoint", p, null);
-                    if (Convert.ToUInt32(r["ReturnValue"]) != 0) return BitRestoreFailed;
+                    for (int waited = 0; ; waited += 1000)
+                    {
+                        ManagementBaseObject r = null;
+                        RestorePoints.WithoutLimit(RestorePoints.DailyLimit(), () => r = c.InvokeMethod("CreateRestorePoint", p, limit));
+                        int code = RestorePoints.Plain(r["ReturnValue"]);
+                        if (code == 0) break;
+                        // Just turned on: Windows needs a moment before it takes the first one.
+                        if (!turnOn || code != RestorePoints.Disabled || waited >= 15000) return RestorePoints.Failure(code);
+                        Thread.Sleep(1000);
+                    }
                 }
-                // Windows reports success but skips creation when one was made in the last 24 hours. Its event log says which;
+                // Windows reports success even when it skipped the new one. Its event log says which;
                 // its list of restore points can miss the new one for a moment.
                 bool? made = null;
                 try { made = RestorePoints.Created(start, 2000); } catch (Exception) { }
                 if (made != null) return made.Value ? 0 : BitRestoreRecent;
-                uint after = LastRestorePoint(scope);
-                return after > before ? 0 : (after > 0 ? BitRestoreRecent : BitRestoreFailed);
+                for (int waited = 0; ; waited += 500)
+                {
+                    if (RestorePoints.Read(scope).Any(p => p.Ours && p.Ticks >= start.AddSeconds(-2).Ticks)) return 0;
+                    // No sign of it anywhere: never call that a success.
+                    if (waited >= 8000) return BitRestoreFailed | (int)PointProblem.Unconfirmed << 4;
+                    Thread.Sleep(500);
+                }
             }
-            catch (Exception) { return BitRestoreFailed; }
+            catch (ManagementException e) { return RestorePoints.Failure((int)e.ErrorCode); }
+            catch (Exception e) { return RestorePoints.Failure(e.HResult); }
         }
     }
 }

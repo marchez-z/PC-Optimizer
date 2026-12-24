@@ -1,14 +1,14 @@
-# PC Optimizer (0.19, test version)
+# PC Optimizer (0.20, test version)
 
 Scans a Windows 11 PC, shows which gaming settings can be improved, and applies the level you choose with one button. English and Italian.
 
-**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.19/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.19/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
+**Download / Scarica: [PCOptimizer.exe](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.20/PCOptimizer.exe)** or, with a short guide, [PCOptimizer.zip](https://github.com/marchez-z/PC-Optimizer/releases/download/v0.20/PCOptimizer.zip). The green **Code** button downloads only the source code, not the app.
 
 ## Use it
 
 1. Download `PCOptimizer.exe` and open it, or extract `PCOptimizer.zip` into an empty folder first. Nothing to install. The app is not signed, so Windows may show "Windows protected your PC": choose **More info**, then **Run anyway**. If the message says **Smart App Control** (Controllo intelligente delle app), see below.
 2. Choose a level on the Home page. The list below it shows exactly what will change, and whether Windows will ask for permission or a restart is needed.
-3. Press **Apply** and choose whether Windows should create a restore point first. A result page then lists every change with its value before and after, read back from Windows. Windows asks for administrator permission when a restore point or an administrator setting is included.
+3. Press **Apply** and choose whether Windows should create a restore point first. If Windows cannot create one, the app changes nothing, says why, and offers to turn on System Protection when that is the reason. A result page then lists every change, read back from Windows; point at a line to see the exact values. Windows asks for administrator permission when a restore point or an administrator setting is included.
 
 ### Blocked by Smart App Control?
 
@@ -21,15 +21,15 @@ Some Windows 11 PCs have Smart App Control on. It blocks every app that Microsof
 - **Ultra:** every performance setting. More heat, fewer visual effects.
 - **Custom:** tick settings one by one in the menu. Changing any tick by hand switches to Custom.
 
-Some things are never part of a level and are only changed if you tick them: Fast Startup, the controller button, web results, diagnostic data, uninstalling OneDrive, the settings taken from Chris Titus, games and startup apps.
+Some things are never part of a level and are only changed if you tick them: Fast Startup, the controller button, web results, diagnostic data, uninstalling OneDrive, most settings taken from Chris Titus, games and startup apps.
 
 ## Tools
 
 - **More**, under every setting, explains what it does, what to expect, its downside, and what tests and forum users report. A link opens the source in the browser.
 - **Search** (Ctrl+F) finds a setting in any section.
-- **History** lists every apply and undo with its values, or the reason it failed. **Copy report** puts the PC's parts, settings and recent history on the clipboard for a chat. It leaves out names, games and startup apps.
-- **Restore points** lists Windows' restore points after asking for permission, marks the ones made by this app, and opens System Restore. It can delete the ones you tick, after a confirmation; it never deletes any by itself.
-- **Profiles** saves the active and ticked settings to a file for a friend. Loading one only ticks settings; nothing changes until **Apply**. **Chris Titus' recommendations** ticks what the app covers of the Standard preset in his [WinUtil](https://github.com/ChrisTitusTech/winutil).
+- **History** lists the last 30 times you applied or undid something, and the reason if it failed. **Copy report** puts the PC's parts, settings and recent history on the clipboard for a chat. It leaves out names, games and startup apps.
+- **Restore points** lists Windows' restore points after asking for permission, marks the ones made by this app, and opens System Restore. It can delete the ones you tick, after a confirmation; it never deletes any by itself. Windows normally creates at most one restore point a day; the app lifts that limit only while it creates one, then puts it back.
+- **Profiles** saves the active and ticked settings to a file for a friend. Loading one replaces your ticks; nothing changes until **Apply**. **Chris Titus' recommendations** ticks what the app covers of the Standard preset in his [WinUtil](https://github.com/ChrisTitusTech/winutil).
 - **Reapply** appears on the Home page when Windows or another program changed a setting back.
 - **Restart now** appears on the result page when a setting needs a restart. It asks first.
 
@@ -60,13 +60,14 @@ The only setting that uninstalls something, and never part of a level. It runs M
 - **Your files are never deleted.** The OneDrive folder is removed only if it is empty. The app says beforehand how many files in it exist only online: those no longer open from the PC, only at onedrive.com.
 - It refuses while Desktop, Documents, Pictures, Videos or Music are inside OneDrive. Stop the folder backup in OneDrive's settings first.
 - **Undo** installs OneDrive again with the installer included in Windows, which is why that file stays. You have to sign in again. Leftovers of a OneDrive that was already uninstalled cannot be put back.
-- Other accounts on the same PC are not touched.
+- The files and settings of other accounts on the same PC are not touched. If OneDrive was installed for everybody, all accounts lose the program; the app says so first.
+- A Personal Vault file is never deleted.
 
 ## What it never does
 
 - Turn off Defender, UAC, Windows Update or Memory Integrity.
 - Uninstall apps (except OneDrive, if you tick it), delete personal files, stay running in the background, or go online by itself. Source links open in your browser when you press them. (An update button can be switched on, see below. It only connects when pressed.)
-- Change a PC managed by a company or school, or a Windows version it was not made for. There it only scans.
+- Change a PC managed by a company or school, or a Windows version it was not tested on, such as 26H1 on new ARM laptops. There it only scans.
 
 ## Left out of Chris Titus' presets
 
@@ -82,7 +83,7 @@ The only setting that uninstalls something, and never part of a level. It runs M
 - The elevated part only accepts the names of settings it knows. It refuses undo folders on other computers and undo values of an unexpected type or size.
 - Only Windows' own libraries are loaded, never files lying next to the app. The tests run with fake libraries beside the program to prove it.
 - Undo data is kept whenever a setting may have changed, even if the elevated part is killed or crashes. If a monitor is unplugged meanwhile, undo names it with its original refresh rate.
-- Undoing the power plan switches back to the earlier plan and deletes the one the app made. A plan the user chose, such as Ultimate Performance, is never replaced.
+- Undoing the power plan switches back to the earlier plan, unless you chose another one meanwhile, and deletes the one the app made. A plan the user chose, such as Ultimate Performance, is never replaced.
 - A value the app could not put back later is never replaced.
 - **Known limit:** a harmful program that already runs on the PC could replace the app, or add a file to its folder, before you approve the administrator prompt. The app refuses to ask for permission when it finds a `PCOptimizer.exe.config` next to it, but no check of this kind is complete. This applies to every app that is not installed in Program Files. Keep it in a folder of its own, and get it only from somebody you trust.
 

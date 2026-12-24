@@ -82,6 +82,73 @@ namespace PCOptimizer
             return list;
         }
 
+        /// Which monitor is plugged in there, or "" when Windows does not say.
+        public static string MonitorAt(string device)
+        {
+            DISPLAY_DEVICE d = new DISPLAY_DEVICE();
+            d.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+            return EnumDisplayDevices(device, 0, ref d, 0) ? d.DeviceID : "";
+        }
+
+        [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
+        [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint paths, byte[] path, ref uint modes, byte[] mode, IntPtr topology);
+        [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(byte[] request);
+
+        /// Displays whose rate Windows changes by itself ("Dynamic" in Settings, on some laptops).
+        public static List<string> DynamicDisplays()
+        {
+            const uint active = 2 | 0x10 | 0x40; // active paths, aware of virtual modes and virtual refresh rates
+            const int size = 72, source = 84;
+            List<string> list = new List<string>();
+            uint paths, modes;
+            if (GetDisplayConfigBufferSizes(active, out paths, out modes) != 0) return list;
+            byte[] p = new byte[paths * size], m = new byte[modes * 64];
+            if (QueryDisplayConfig(active, ref paths, p, ref modes, m, IntPtr.Zero) != 0) return list;
+            for (int i = 0; i < paths; i++)
+            {
+                if ((BitConverter.ToUInt32(p, i * size + 68) & 0x10) == 0) continue;
+                byte[] name = new byte[source];
+                BitConverter.GetBytes(1).CopyTo(name, 0); // which Windows name this output has
+                BitConverter.GetBytes(source).CopyTo(name, 4);
+                Array.Copy(p, i * size, name, 8, 12);
+                if (DisplayConfigGetDeviceInfo(name) == 0) list.Add(Encoding.Unicode.GetString(name, 20, 64).TrimEnd('\0'));
+            }
+            return list;
+        }
+
+        // ----- hardware-accelerated GPU scheduling -----
+
+        [StructLayout(LayoutKind.Sequential)] struct Adapters { public uint Count; public IntPtr List; }
+        [StructLayout(LayoutKind.Sequential)] struct Query { public uint Adapter, Type; public IntPtr Data; public uint Size; }
+        [DllImport("gdi32.dll")] static extern int D3DKMTEnumAdapters2(ref Adapters a);
+        [DllImport("gdi32.dll")] static extern int D3DKMTQueryAdapterInfo(ref Query q);
+        [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref uint adapter);
+
+        /// One number per graphics card, or an empty list when Windows does not say. Bit 0: supported, bit 1: on now, bit 2: on by default.
+        public static List<uint> GpuScheduling()
+        {
+            const int size = 20;
+            List<uint> list = new List<uint>();
+            Adapters a = new Adapters();
+            if (D3DKMTEnumAdapters2(ref a) != 0 || a.Count == 0) return list;
+            a.List = Marshal.AllocHGlobal((int)a.Count * size);
+            IntPtr value = Marshal.AllocHGlobal(4);
+            try
+            {
+                if (D3DKMTEnumAdapters2(ref a) != 0) return list;
+                for (int i = 0; i < a.Count; i++)
+                {
+                    uint adapter = (uint)Marshal.ReadInt32(a.List, i * size);
+                    Query q = new Query { Adapter = adapter, Type = 70, Data = value, Size = 4 };
+                    Marshal.WriteInt32(value, 0);
+                    if (D3DKMTQueryAdapterInfo(ref q) == 0) list.Add((uint)Marshal.ReadInt32(value));
+                    D3DKMTCloseAdapter(ref adapter);
+                }
+            }
+            finally { Marshal.FreeHGlobal(value); Marshal.FreeHGlobal(a.List); }
+            return list;
+        }
+
         public static DEVMODE CurrentMode(string device)
         {
             DEVMODE dm = NewMode();
@@ -208,11 +275,40 @@ namespace PCOptimizer
             return null;
         }
 
+        [DllImport("powrprof.dll")]
+        static extern uint CallNtPowerInformation(int level, IntPtr input, int inputSize, byte[] output, int outputSize);
+
+        /// SYSTEM_POWER_CAPABILITIES: SystemBatteriesPresent and BatteriesAreShortTerm.
+        public static bool ShortBatteries(byte[] capabilities) { return capabilities[30] != 0 && capabilities[31] != 0; }
+
+        [DllImport("kernel32.dll")] static extern bool GetPhysicallyInstalledSystemMemory(out long kilobytes);
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)] static extern int NetGetJoinInformation(string server, out IntPtr name, out int status);
+        [DllImport("netapi32.dll")] static extern int NetApiBufferFree(IntPtr p);
+        [DllImport("mdmregistration.dll")] static extern int IsDeviceRegisteredWithManagement(out bool registered, uint length, IntPtr upn);
+
+        public static double InstalledGb() { long kb; return GetPhysicallyInstalledSystemMemory(out kb) ? kb / 1048576.0 : 0; }
+
+        /// Member of a company's or school's domain.
+        public static bool InDomain()
+        {
+            IntPtr name;
+            int status, r = NetGetJoinInformation(null, out name, out status);
+            if (r != 0) throw new Win32Exception(r);
+            NetApiBufferFree(name);
+            return status == 3;
+        }
+
+        /// Managed from afar by a company or school, without being a member of its domain.
+        public static bool RemotelyManaged() { bool yes; return IsDeviceRegisteredWithManagement(out yes, 0, IntPtr.Zero) == 0 && yes; }
+
         public static bool HasBattery()
         {
             SYSTEM_POWER_STATUS s;
             if (!GetSystemPowerStatus(out s)) return false;
-            return s.BatteryFlag != 255 && (s.BatteryFlag & 128) == 0;
+            if (s.BatteryFlag == 255 || (s.BatteryFlag & 128) != 0) return false;
+            // An emergency power supply (UPS) on a USB cable also counts as a battery, but it does not make a laptop.
+            byte[] c = new byte[76];
+            return CallNtPowerInformation(4, IntPtr.Zero, 0, c, c.Length) != 0 || !ShortBatteries(c);
         }
 
         public static Guid GetPowerPlan()

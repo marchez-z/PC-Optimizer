@@ -25,10 +25,10 @@ namespace PCOptimizer
         const RegexOptions Loose = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
 
         /// Programs next to a game that are not the game.
-        static readonly Regex NotTheGame = new Regex(@"unins|setup|install|crash|launcher|redist|helper|handler|anti-?cheat|_be$|beservice|start_protected|vconsole|elevate|updater?$|report|dedicated|server$|editor|leagueclient|webview|cefprocess|\blegacy|_legacy", Loose);
+        static readonly Regex NotTheGame = new Regex(@"unins|setup|install|crash(?!bandicoot|team)|launcher|redist|helper|handler|anti-?cheat|_be$|beservice|start_protected|vconsole|elevate|updater?$|report|dedicated|server$|editor|leagueclient|webview|cefprocess|\blegacy|_legacy", Loose);
         static readonly Regex SkipFolder = new Regex(@"^(engine|.*redist.*|.*_data|content|plugins|mono.*|easyanticheat.*|battleye|directx|dotnet.*|_*installers?|resources|legacy|logs?|\..*)$", Loose);
         /// Things a launcher installs that are not games.
-        static readonly Regex NotAGame = new Regex(@"redistributable|steamworks|proton|steam linux|dedicated server|\bsdk\b|steamvr|wallpaper engine|crosshair|3dmark|soundpad|lossless scaling|\bobs studio|riot client|vanguard|launcher|ubisoft connect|^ea app|battle\.net|social club|anti-?cheat", Loose);
+        static readonly Regex NotAGame = new Regex(@"redistributable|steamworks|proton|steam linux|dedicated server|\bsdk\b|steamvr|wallpaper engine|crosshair|3dmark|soundpad|lossless scaling|\bobs studio|riot client|riot vanguard|^vanguard$|launcher|ubisoft connect|^ea app|battle\.net|social club|anti-?cheat", Loose);
         static readonly Regex Publishers = new Regex(@"^(riot games|battlestate|blizzard|electronic arts|rockstar|ubisoft)", Loose);
 
         public static bool IsGame(string name) { return !string.IsNullOrWhiteSpace(name) && !NotAGame.IsMatch(name); }
@@ -56,6 +56,9 @@ namespace PCOptimizer
                 catch (UnauthorizedAccessException) { }
                 catch (IOException) { }
             }
+            // StarCraft II starts the real program from the folder of its latest update.
+            FileInfo star = all.Where(f => f.Name.Equals("SC2_x64.exe", StringComparison.OrdinalIgnoreCase)).OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
+            if (star != null) return star.FullName;
             // Unreal keeps the real program in Binaries, Unity has a data folder beside it.
             string[] known = { Plain(name), Plain(Path.GetFileName(folder)) };
             FileInfo best = all.OrderByDescending(f => f.Name.EndsWith("-Shipping.exe", StringComparison.OrdinalIgnoreCase))
@@ -63,6 +66,25 @@ namespace PCOptimizer
                 .ThenByDescending(f => known.Contains(Plain(Path.GetFileNameWithoutExtension(f.Name))))
                 .ThenByDescending(f => f.Length).FirstOrDefault();
             return best == null ? null : best.FullName;
+        }
+
+        const string Mode = "_(dx11|dx12|d3d11|d3d12|vulkan|vk)$";
+
+        /// The same game's programs for other graphics modes: "bg3" and "bg3_dx11", or "x64" and "x64_dx12".
+        public static List<string> OtherModes(string exe)
+        {
+            List<string> found = new List<string>();
+            try
+            {
+                string folder = Path.GetDirectoryName(exe), name = Path.GetFileName(exe), plain = Regex.Replace(Path.GetFileNameWithoutExtension(exe), Mode, "", Loose), up = Path.GetDirectoryName(folder);
+                found.AddRange(Directory.GetFiles(folder, plain + "*.exe").Where(f => Regex.Replace(Path.GetFileNameWithoutExtension(f), Mode, "", Loose).Equals(plain, StringComparison.OrdinalIgnoreCase)));
+                string here = Regex.Replace(Path.GetFileName(folder), Mode, "", Loose);
+                if (up != null && here != "") found.AddRange(Directory.GetDirectories(up, here + "*").Where(d => Regex.Replace(Path.GetFileName(d), Mode, "", Loose).Equals(here, StringComparison.OrdinalIgnoreCase)).Select(d => Path.Combine(d, name)).Where(File.Exists));
+            }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+            catch (ArgumentException) { }
+            return found.Where(f => !f.Equals(exe, StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         /// Name and folder of every finished game in one Steam library.
@@ -180,10 +202,14 @@ namespace PCOptimizer
                 List<string> own = ran.Where(x => Inside(g.Folder, x) && IsGameExe(x)).ToList();
                 if (own.Count == 0)
                 {
-                    string exe = g.Exe != null && File.Exists(g.Exe) ? g.Exe : MainExe(g.Folder, g.Name);
+                    // A shop may name the game's launcher instead of the game.
+                    bool named = g.Exe != null && File.Exists(g.Exe);
+                    string exe = named && IsGameExe(g.Exe) ? g.Exe : MainExe(g.Folder, g.Name) ?? (named ? g.Exe : null);
                     if (exe != null) own.Add(exe);
                 }
-                foreach (string exe in own) add(own.Count == 1 ? g.Name : g.Name + " (" + Path.GetFileNameWithoutExtension(exe) + ")", exe);
+                own.AddRange(own.SelectMany(OtherModes).ToList());
+                own = own.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                foreach (string exe in own) add(own.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase).Count() < own.Count ? g.Name + " (" + Path.GetFileName(Path.GetDirectoryName(exe)) + ")" : own.Count == 1 ? g.Name : g.Name + " (" + Path.GetFileNameWithoutExtension(exe) + ")", exe);
             }
             foreach (string exe in ran) if (!done.Contains(exe) && (IsGameExe(exe) || keep(exe))) add(IsGameExe(exe) ? NameOf(exe) : Path.GetFileNameWithoutExtension(exe), exe);
             return all.OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase).ToList();

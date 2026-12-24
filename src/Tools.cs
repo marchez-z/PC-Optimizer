@@ -51,21 +51,21 @@ namespace PCOptimizer
         public class Item { public string Outcome, Id, Proof, Error; }
         public class Entry { public DateTime When; public string Action, Note; public List<Item> Items = new List<Item>(); }
 
-        const string Time = "yyyy-MM-dd HH:mm:ss";
+        const string Time = "yyyy-MM-dd HH:mm:ss", Stopped = "restore-stopped-";
         static readonly Dictionary<string, Txt> Notes = new Dictionary<string, Txt>
         {
             { "declined", new Txt("You declined the administrator request, so nothing was changed.", "Hai rifiutato la richiesta di amministratore: non è stato modificato nulla.") },
             { "restore-failed", new Txt("Windows could not create a restore point.", "Windows non ha creato il punto di ripristino.") },
             { "restore-skipped", new Txt("No restore point: you chose to apply without it.", "Nessun punto di ripristino: hai scelto di applicare senza.") },
             { "restore-made", new Txt("Windows created a restore point first.", "Prima Windows ha creato un punto di ripristino.") },
-            { "restore-recent", new Txt("Windows kept the restore point from the last 24 hours.", "Windows ha mantenuto il punto di ripristino delle ultime 24 ore.") }
+            { "restore-recent", new Txt("No new restore point was created: Windows already had one from the last 24 hours.", "Nessun nuovo punto di ripristino creato: Windows ne aveva già uno delle ultime 24 ore.") }
         };
 
         static string Clean(string s) { return Regex.Replace(s ?? "", @"\s+", " ").Trim(); }
 
         public static string Write(string action, RunReport rep, Exception error)
         {
-            string note = error != null ? "error: " + Clean(error.Message) : rep.Cancelled ? "declined" : rep.RestoreFailed ? "restore-failed" : rep.RestoreRecent ? "restore-recent" : rep.RestoreMade ? "restore-made" : rep.RestoreSkipped ? "restore-skipped" : "";
+            string note = error != null ? "error: " + Clean(error.Message) : rep.Cancelled ? "declined" : rep.RestoreStopped ? Stopped + rep.Problem + "-" + rep.ProblemCode : rep.RestoreFailed ? "restore-failed" : rep.RestoreRecent ? "restore-recent" : rep.RestoreMade ? "restore-made" : rep.RestoreSkipped ? "restore-skipped" : "";
             StringBuilder b = new StringBuilder();
             b.AppendLine(DateTime.Now.ToString(Time, CultureInfo.InvariantCulture) + "\t" + action + "\t" + note);
             if (rep != null) foreach (Result r in rep.Results) b.AppendLine("\t" + r.Outcome + "\t" + Clean(r.Tweak.Id) + "\t" + Clean(r.Proof) + "\t" + Clean(r.Error));
@@ -75,7 +75,24 @@ namespace PCOptimizer
         public static string NoteText(string note)
         {
             Txt t;
+            if (note.StartsWith("error: ")) return Txt.T("Error: ", "Errore: ") + note.Substring(7);
+            Match stopped = Regex.Match(note, "^" + Stopped + @"([A-Za-z]+)-(\d{1,9})$");
+            PointProblem why;
+            if (stopped.Success && Enum.TryParse(stopped.Groups[1].Value, out why)) return Txt.T("Nothing was changed. ", "Non è stato modificato nulla. ") + RestorePoints.Explain(why, int.Parse(stopped.Groups[2].Value));
             return Notes.TryGetValue(note, out t) ? t.ToString() : note;
+        }
+
+        const string RawValue = @"(not set|non impostato|empty|vuota|-?\d+|Allow|Deny|NotSpecified)";
+
+        /// Registry names and numbers mean nothing to most people: "HiberbootEnabled: 1 → 0" becomes a sentence. Everything else stays as it is.
+        public static string Plain(string proof, bool undo)
+        {
+            if (string.IsNullOrEmpty(proof)) return proof;
+            List<Match> parts = proof.Split(new[] { ", " }, StringSplitOptions.None).Select(p => Regex.Match(p, "^[^:]+: " + RawValue + " → " + RawValue + "$")).ToList();
+            if (parts.Any(m => !m.Success)) return proof;
+            bool own = parts.All(m => Regex.IsMatch(m.Groups[undo ? 2 : 1].Value, "^(not set|non impostato)$"));
+            if (undo) return own ? Txt.T("Back to Windows' default.", "Di nuovo il valore predefinito di Windows.") : Txt.T("The earlier value is back.", "Di nuovo il valore precedente.");
+            return own ? Txt.T("Changed. Before, Windows used its default.", "Modificata. Prima Windows usava il valore predefinito.") : Txt.T("Changed. The earlier value is saved for Undo.", "Modificata. Il valore precedente è salvato per Ripristina.");
         }
 
         /// Newest first. Lines that make no sense are skipped.

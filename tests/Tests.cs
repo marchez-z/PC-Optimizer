@@ -108,12 +108,24 @@ static class Tests
         Engine e2 = new Engine(NewJournal());
         e2.Elevate = j => Engine.Execute(j, new List<Tweak> { denied });
         r = e2.Apply(new List<Tweak> { denied }, false);
-        Check(r.Results[0].Outcome == Outcome.Failed && r.Results[0].Error.Contains("Windows error 5 (access denied)"), "an administrator failure reports the Windows error");
+        Check(r.Results[0].Outcome == Outcome.Failed && r.Results[0].Error.Contains("Windows error: 5 (access denied)"), "an administrator failure reports the Windows error");
         string log = File.ReadAllText(e2.LogFile);
-        Check(log.Contains("Failed\tdenied") && log.Contains("Windows error 5"), "history records failures");
+        Check(log.Contains("Failed\tdenied") && log.Contains("Windows error: 5"), "history records failures");
+        Check(Engine.WindowsError(new System.Security.SecurityException()) == 5 && Engine.WindowsError(new System.ComponentModel.Win32Exception(1223)) == 1223 && Engine.WindowsError(new UnauthorizedAccessException()) == 5
+            && Engine.WindowsError(new InvalidOperationException()) == 0 && Engine.WindowsError(new InvalidDataException()) == 0, "only real Windows errors are reported as such");
+
         List<History.Entry> h = History.Read(e2.LogFile);
         Check(h.Any(x => x.Action == "apply" && x.Items.Any(i => i.Id == "a" && i.Outcome == "Done" && i.Proof == "A: not set → 1")) && h.Any(x => x.Action == "undo") && h.Any(x => x.Note == "declined"), "history reads back what was applied, undone and declined");
         Check(h[0].Items[0].Id == "denied" && h.SequenceEqual(h.OrderByDescending(x => x.When)), "history shows the newest first");
+
+        // A step that fails on a value that never changed must not make undo fail for ever.
+        Tweak grumpy = new GrumpyTweak { Id = "grumpy", Title = new Txt("g", "g"), Values = { new RegValue { Hive = RegistryHive.CurrentUser, Path = Scratch, Name = "GRUMPY", Target = 1 } } };
+        Engine e3 = new Engine(NewJournal());
+        e3.Apply(new List<Tweak> { grumpy }, false);
+        r = e3.Undo(new List<Tweak> { grumpy });
+        Check(r.Count(Outcome.Done) == 1 && Get("GRUMPY") == null && !e3.Journal.Has("grumpy"), "undo counts as done when Windows holds the original values");
+        RegTweak covered = Reg("covered", "COVERED", 1, false); covered.Covered = () => true;
+        Check(covered.IsOn(), "a setting that another one already covers counts as active");
 
         RegTweak blocked = Reg("bl", "BL", 1, false); blocked.BlockedBy = () => "no";
         Check(e.Apply(new List<Tweak> { blocked }, false).Count(Outcome.Failed) == 1 && Get("BL") == null, "blocked tweak is never applied");
@@ -248,9 +260,15 @@ static class Tests
             t.Use = g => now = g;
             e.Apply(one, false);
             e.Journal.Write("plan", new Dictionary<string, string> { { "plan", Guid.NewGuid().ToString() } });
-            Check(e.Undo(one).Count(Outcome.Failed) == 1 && now == t.Plan && !e.Journal.Has("plan"), "power plan: a deleted earlier plan is explained, not retried for ever");
+            Check(e.Undo(one).Count(Outcome.Done) == 1 && now == balanced && !e.Journal.Has("plan") && PowerSettingTweak.Plans().SequenceEqual(plans), "power plan: when the earlier plan was deleted, undo goes to Balanced");
+            e.Apply(one, false);
+            now = PowerTweak.High;
+            Check(e.Undo(one).Count(Outcome.Done) == 1 && now == PowerTweak.High && !e.Journal.Has("plan") && PowerSettingTweak.Plans().SequenceEqual(plans), "power plan: undo keeps a plan chosen since, and still removes ours");
             now = real;
-            Check(t.IsOn() == (real != balanced && real != PowerTweak.High && real != new Guid("a1841308-3541-4fab-bc81-f71556f20b4a")), "power plan: a plan somebody chose is left alone");
+            bool standard = real == balanced || real == PowerTweak.High || real == new Guid("a1841308-3541-4fab-bc81-f71556f20b4a");
+            Check(standard ? !t.IsOn() : t.IsOn() || t.Blocked() != null, "power plan: a plan somebody chose is left alone");
+            now = Guid.NewGuid();
+            Check(!t.IsOn() && t.Blocked() != null, "power plan: an unknown plan is neither called active nor replaced");
         }
         finally { now = balanced; if (PowerSettingTweak.Plans().Contains(t.Plan)) t.Restore(new Dictionary<string, string> { { "plan", balanced.ToString() } }); }
         Check(Native.GetPowerPlan() == real && PowerSettingTweak.Plans().SequenceEqual(plans), "power plan: the tests changed nothing");
@@ -561,7 +579,7 @@ static class Tests
         TextBlock msg = (TextBlock)m.Window.FindName("Message");
         Check(msg.Text.StartsWith("Applied: 2.") && Get("W1") != null && Get("W2") != null && Get("W3") == null && Get("W4") == null, "window: Apply changes exactly what is ticked");
         Check(asks == 3 && msg.Text.Contains("No restore point was created: you chose to apply without it."), "window: applying without a restore point");
-        Check(Words(page).Contains("2 of 2 active") && Words(page).Contains("W1: not set → 1"), "window: the result page lists what changed");
+        Check(Words(page).Contains("2 of 2 active") && Words(page).Contains("Changed. Before, Windows used its default.") && All<TextBlock>(page).Any(b => (b.ToolTip as string) == "W1: not set → 1"), "window: the result page lists what changed");
         Shot(m.Window, Path.Combine(shots, "result.png"), 700);
         Check(!apply.IsEnabled, "window: nothing left ticked after applying");
         Check(!All<Button>(page).Any(b => (string)b.Tag == "restart"), "window: no restart button when none is needed");
@@ -626,7 +644,7 @@ static class Tests
 
         Open(m, "history");
         Shot(m.Window, Path.Combine(shots, "history.png"), 700);
-        Check(Words(page).Count(w => w == "Applied") == 2 && Words(page).Contains("W2: 0 → 1"), "window: history lists each run");
+        Check(Words(page).Count(w => w == "Applied") == 2 && Words(page).Contains("Changed. The earlier value is saved for Undo.") && All<TextBlock>(page).Any(b => (b.ToolTip as string) == "W2: 0 → 1"), "window: history lists each run");
         Click(All<Button>(page).Single(b => (string)b.Tag == "copy"));
         Check(copied != null && copied.Contains("[x] one (app)"), "window: report copied");
 
@@ -705,6 +723,26 @@ static class Tests
         Check(points == 1 && msg.Text.StartsWith("Applied: 1."), "window: Continue goes on to the restore point question");
         Click(undo);
         await Until(() => Get("W9") == null && page.IsEnabled);
+        // No restore point possible: nothing may change until the user has decided.
+        Func<Job, int> before = e.Elevate;
+        string why = null; bool offered = false; bool? decision = null; int turned = 0;
+        m.AskPoint = () => true;
+        m.AskWithout = (text, can) => { why = text; offered = can; return decision; };
+        e.Elevate = j => { if (!j.TurnOnProtection) return Engine.BitFinished | Engine.BitRestoreFailed | (int)PointProblem.Off << 4 | 1058 << 8; turned++; return Engine.BitFinished; };
+        Open(m, "Lighter"); All<CheckBox>(page).Last().IsChecked = true; Click(apply);
+        await Until(() => why != null && page.IsEnabled);
+        Check(offered && why.Contains("System Protection is off") && Get("W9") == null && !e.Journal.Has("careful") && msg.Text.EndsWith("Nothing was changed."), "window: without a restore point nothing is changed, and the reason is given");
+        why = null; decision = true; Click(apply);
+        await Until(() => Get("W9") != null && undo.IsEnabled);
+        Check(turned == 1 && msg.Text.Contains("Windows created a restore point first."), "window: turning protection on goes on with the same settings");
+        Click(undo);
+        await Until(() => Get("W9") == null && page.IsEnabled);
+        e.Elevate = before;
+        // A screen reader selects without clicking.
+        RadioButton entry = All<RadioButton>((DependencyObject)m.Window.FindName("Nav")).Single(b => (string)b.Tag == "profiles");
+        entry.IsChecked = true;
+        m.Window.UpdateLayout();
+        Check(All<Button>(page).Any(b => (string)b.Tag == "titus"), "window: choosing a page without a click opens it");
         Open(m, "Input");
         All<CheckBox>(page).First().IsChecked = true;
         m.Window.Close();
@@ -716,6 +754,34 @@ static class Tests
         Check(string.Join(",", again.Ticked().Select(x => x.Id)) == "mid", "window: and brings them back");
         Check(((Button)again.Window.FindName("Update")).Visibility == Visibility.Visible && ((Button)m.Window.FindName("Update")).Visibility != Visibility.Visible, "window: update button only with an address");
         again.Window.Close();
+    }
+
+    class GrumpyTweak : RegTweak { public override void Restore(Dictionary<string, string> saved) { base.Restore(saved); throw new UnauthorizedAccessException(); } }
+
+    /// Things that look different on other PCs.
+    static void OtherPcTests()
+    {
+        string[] cards = { "NVIDIA GeForce RTX 4070", "AMD Radeon RX 7800 XT", "Radeon (TM) RX 480 Graphics", "AMD Radeon R7 200 Series", "AMD Radeon RX Vega", "Radeon RX 560X", "Radeon 530", "AMD Radeon Pro WX 3100", "Intel(R) Arc(TM) A770 Graphics" };
+        string[] builtIn = { "AMD Radeon(TM) Graphics", "AMD Radeon(TM) Vega 8 Graphics", "AMD Radeon RX Vega 10 Graphics", "AMD Radeon 780M Graphics", "AMD Radeon 680M", "AMD Radeon R5 Graphics", "Intel(R) UHD Graphics 770", "Microsoft Basic Display Adapter" };
+        Check(cards.All(Hardware.IsCard) && !builtIn.Any(Hardware.IsCard), "graphics cards: told from graphics built into the processor: " + string.Join(", ", cards.Where(c => !Hardware.IsCard(c)).Concat(builtIn.Where(Hardware.IsCard))));
+        byte[] ups = new byte[76], laptop = new byte[76]; ups[30] = ups[31] = 1; laptop[30] = 1;
+        Check(Native.ShortBatteries(ups) && !Native.ShortBatteries(laptop) && !Native.ShortBatteries(new byte[76]), "battery: an emergency power supply is not a laptop");
+        Check(Native.InstalledGb() > 1 && Native.GpuScheduling().All(g => g < 256) && Native.DynamicDisplays() != null, "this PC: memory, domain, graphics cards and displays can be read");
+
+        const string a = @"\\.\DISPLAY1", b = @"\\.\DISPLAY2", one = @"MONITOR\AAA\1", two = @"MONITOR\BBB\2";
+        Dictionary<string, string> saved = new Dictionary<string, string> { { a + "|" + one, "60" }, { b + "|" + two, "144" } }, old = new Dictionary<string, string> { { a, "60" } };
+        Check(RefreshTweak.SavedAs(saved, a + "|" + two) == b + "|" + two && RefreshTweak.SavedAs(saved, a + "|new") == null && RefreshTweak.SavedAs(old, a + "|" + one) == a, "monitors: found again under another number, and never mixed up");
+        RefreshTweak t = new RefreshTweak { Id = "r", Title = new Txt("r", "r") };
+        Dictionary<string, string> now = new Dictionary<string, string> { { a + "|" + two, "144" } };
+        Check(t.Restored(saved, now) && !t.Restored(saved, new Dictionary<string, string> { { a + "|" + two, "60" } }) && t.Gone(saved, now).Contains("Monitor 1 (60 Hz)") && !t.Gone(saved, now).Contains("Monitor 2") && t.Gone(old, new Dictionary<string, string> { { a + "|" + one, "60" } }) == "", "monitors: undo checks each one by itself");
+
+        Journal j = NewJournal(); j.Save(@"gpu|c:\games\bg3.exe", new Dictionary<string, string> { { "GpuPreference", RegValue.Missing } }); j.Save("other", new Dictionary<string, string> { { "x", "1" } });
+        List<Tweak> lost = Catalogue.Forgotten(new List<Tweak>(), j.Ids());
+        Check(lost.Count == 1 && lost[0].Title.ToString() == "bg3" && j.Has(lost[0].Id) && Catalogue.Forgotten(lost, j.Ids()).Count == 0, "games: one that can be undone never disappears");
+        string modes = Path.Combine(dir, "modes"), main = Path.Combine(modes, @"bin\bg3.exe"), star = Path.Combine(modes, "star");
+        foreach (string f in new[] { main, Path.Combine(modes, @"bin\bg3_dx11.exe"), Path.Combine(modes, @"bin\bg3tool.exe"), Path.Combine(modes, @"w\x64\witcher3.exe"), Path.Combine(modes, @"w\x64_dx12\witcher3.exe"), Path.Combine(star, "StarCraft II.exe"), Path.Combine(star, @"Versions\Base1\SC2_x64.exe") }) { Directory.CreateDirectory(Path.GetDirectoryName(f)); File.WriteAllText(f, "x"); }
+        Check(Games.OtherModes(main).Select(Path.GetFileName).SequenceEqual(new[] { "bg3_dx11.exe" }) && Games.OtherModes(Path.Combine(modes, @"w\x64\witcher3.exe")).Single().EndsWith(@"x64_dx12\witcher3.exe"), "games: the program of the other graphics mode is found too");
+        Check(Games.MainExe(star, "StarCraft II").EndsWith("SC2_x64.exe") && Games.IsGameExe("CrashBandicoot4.exe") && !Games.IsGameExe("CrashReportClient.exe") && Games.IsGame("Call of Duty: Vanguard"), "games: StarCraft II, Crash Bandicoot and Call of Duty: Vanguard");
     }
 
     static void GameTests()
@@ -834,6 +900,23 @@ static class Tests
             File.Delete(pc.Setups[0]);
             Check(t.Warning().Contains("Undo will not work"), "OneDrive: says so when undo is impossible");
         }
+        {
+            OneDriveTweak.Pc pc = make("machine"); ran.Clear();
+            string vault = Path.Combine(pc.Extra[0], @"deep\vault.vhdx"), common = Path.Combine(pc.Profile, "common"); Directory.CreateDirectory(Path.GetDirectoryName(vault)); File.WriteAllText(vault, "secret");
+            Directory.CreateDirectory(common); pc.Common.Add(common);
+            int busy = 3; pc.Busy = () => busy-- > 0;
+            OneDriveTweak t = new OneDriveTweak(pc) { Id = "onedrive", Title = new Txt("OneDrive", "") };
+            Engine e = new Engine(NewJournal());
+            Check(t.Warning().Contains("Personal Vault") && t.Warning().Contains("every account"), "OneDrive: warns about the vault and the other accounts");
+            using (new FileStream(Path.Combine(common, "x"), FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                RunReport r = e.Apply(new List<Tweak> { t }, false);
+                Check(r.Count(Outcome.Done) == 1 && busy <= 0 && File.ReadAllText(vault) == "secret" && File.Exists(Path.Combine(common, "x")), "OneDrive: the vault stays, and neither it nor a shared folder counts as a failure " + r.Results[0].Error);
+            }
+            // It came back in the other form.
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(pc.Own).FullName, "OneDrive.exe"), "x");
+            Check(e.Undo(new List<Tweak> { t }).Count(Outcome.Done) == 1 && !e.Journal.Has("onedrive"), "OneDrive: undo is done when it is back, for one account or for all");
+        }
         string edge = Path.Combine(dir, "msedge.exe"); File.WriteAllText(edge, "x");
         Check(Catalogue.HasEdge(new[] { null, "", "\"" + edge + "\"" }) && !Catalogue.HasEdge(new[] { null, edge + "x" }), "Edge: found only when its program exists");
         RegTweak absent = Reg("absent", "Absent", 1, false); absent.Present = () => false; Journal kept = NewJournal();
@@ -877,11 +960,29 @@ static class Tests
             Check(threw, "restore points: a failure is reported");
         }
         Check(RestorePoints.Created(DateTime.UtcNow.AddMinutes(5), 0) == null, "restore points: no record means not known");
+        RegValue daily = new RegValue { Hive = RegistryHive.CurrentUser, Path = Scratch, Name = "Limit" };
+        foreach (object was in new object[] { null, 1440, 0 })
+        {
+            if (was != null) Put("Limit", was, RegistryValueKind.DWord);
+            object during = null; RestorePoints.WithoutLimit(daily, () => during = Get("Limit"));
+            bool threw = false; try { RestorePoints.WithoutLimit(daily, () => { throw new IOException(); }); } catch (IOException) { threw = true; }
+            Check(during is int && (int)during == 0 && threw && Equals(Get("Limit"), was), "restore points: the daily limit is lifted only while creating one, then put back: " + (was ?? "not set"));
+        }
+        Put("Limit", "text", RegistryValueKind.String); bool ran = false; RestorePoints.WithoutLimit(daily, () => ran = true);
+        Check(ran && (string)Get("Limit") == "text", "restore points: an unusual limit is left alone");
+        Check(RestorePoints.Plain(0x80070422u) == 1058 && RestorePoints.Plain(1058u) == 1058 && RestorePoints.Plain(0u) == 0, "restore points: both kinds of error numbers are understood");
+        Check(RestorePoints.Why(1058, false, false) == PointProblem.Off && RestorePoints.Why(1058, true, false) == PointProblem.Policy && RestorePoints.Why(1058, false, true) == PointProblem.Service && RestorePoints.Why(112, false, false) == PointProblem.Space && RestorePoints.Why(5, false, false) == PointProblem.Other, "restore points: each cause is told apart");
+        foreach (bool it in new[] { false, true }) { Txt.Italian = it; Check(Enum.GetValues(typeof(PointProblem)).Cast<PointProblem>().Select(p => RestorePoints.Explain(p, 7)).Distinct().Count() == 9, "restore points: each cause has its own text"); }
+        Txt.Italian = false;
+        int looks = 0;
+        Check(RestorePoints.Fresh(() => { looks++; return looks < 3 ? new List<RestorePoint>() : Points(); }, 9, 5000).Count == Points().Count && looks == 3, "restore points: the list waits for one made a moment ago");
+        foreach (string proof in new[] { "HiberbootEnabled: 1 → 0", "HiberbootEnabled: 1 → 0, X: not set → 0" }) Check(History.Plain(proof, false) == "Changed. The earlier value is saved for Undo.", "history: registry names become words");
+        Check(History.Plain("Dsh: 0 → not set, B: 1 → not set", true) == "Back to Windows' default." && History.Plain("Monitor 1: 60 Hz → 144 Hz", false) == "Monitor 1: 60 Hz → 144 Hz" && History.Plain("OneDrive: installed → not installed", false).StartsWith("OneDrive"), "history: readable details stay as they are");
         foreach (int flags in new[] { 0, Engine.BitRestoreRecent, Engine.BitRestoreFailed })
         {
             Engine k = new Engine(NewJournal()) { Elevate = j => Engine.BitFinished | flags };
             RunReport r = k.Apply(new List<Tweak> { Reg("rp", "RP", 1, false) }, true);
-            Check(r.RestoreMade == (flags == 0) && r.RestoreRecent == (flags == 2) && r.RestoreFailed == (flags == 1), "restore points: told apart: " + flags); Put("RP", 0, RegistryValueKind.DWord);
+            Check(r.RestoreMade == (flags == 0) && r.RestoreRecent == (flags == 2) && r.RestoreFailed == (flags == 1) && r.RestoreStopped == (flags == 1) && (Get("RP") is int && (int)Get("RP") == 1) == (flags != 1) && k.Journal.Has("rp") == (flags != 1), "restore points: told apart: " + flags); Put("RP", 0, RegistryValueKind.DWord);
         }
         Engine without = new Engine(NewJournal()) { Elevate = j => { throw new InvalidOperationException(); } };
         RunReport skipped = without.Apply(new List<Tweak> { Reg("rp", "RP", 1, false) }, false);
@@ -939,7 +1040,7 @@ static class Tests
         try
         {
             Txt.Italian = false;
-            if (part == "engine") { EngineTests(); FailureTests(); UnpluggedTests(); PlanTests(); NewTweakTests(); ToolTests(); TokenTests(); StartupTests(); PointTests(); GameTests(); OneDriveTests(); }
+            if (part == "engine") { EngineTests(); FailureTests(); UnpluggedTests(); PlanTests(); NewTweakTests(); ToolTests(); TokenTests(); StartupTests(); PointTests(); GameTests(); OtherPcTests(); OneDriveTests(); }
             else if (part == "scan") RealScan();
             else
             {

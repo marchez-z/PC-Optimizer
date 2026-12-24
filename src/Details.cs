@@ -58,7 +58,7 @@ namespace PCOptimizer
                 new Txt("Stops Game Bar from recording all the time just to be able to save the last moments.", "Impedisce a Game Bar di registrare di continuo per poter salvare gli ultimi momenti."),
                 new Txt("A few FPS back if it was on. It is off by default, so many PCs gain nothing.", "Qualche FPS in più se era attiva. Di norma è disattivata, quindi molti PC non guadagnano nulla."),
                 new Txt("You can no longer save the last 30 seconds with Game Bar.", "Non puoi più salvare gli ultimi 30 secondi con Game Bar."),
-                new Txt("PCWorld lost 1 to 4 FPS while recording on a budget PC. Xbox says it affects all but the fastest graphics cards.", "PCWorld ha perso da 1 a 4 FPS registrando su un PC economico. Xbox dice che pesa su tutte le schede video tranne le più veloci."));
+                new Txt("PCWorld lost 1 to 4 FPS while recording on a budget PC. The effect is smaller with a fast graphics card.", "PCWorld ha perso da 1 a 4 FPS registrando su un PC economico. Con una scheda video veloce pesa meno."));
             Add("windowed-games", Worth.Depends, "https://support.microsoft.com/en-us/topic/3f006843-2c7e-4ed0-9a5e-f9389e535952",
                 new Txt("Moves DirectX 10 and 11 games in a window or borderless to the newer way of showing frames.", "Fa usare ai giochi DirectX 10 e 11 in finestra o senza bordi il metodo più recente per mostrare i fotogrammi."),
                 new Txt("Less input lag in those games. No change in DirectX 12 or exclusive full screen.", "Meno input lag in quei giochi. Nessun cambiamento con DirectX 12 o a schermo intero esclusivo."),
@@ -68,16 +68,16 @@ namespace PCOptimizer
                 new Txt("Lets the monitor follow the FPS in full-screen DirectX 11 games that do not support this themselves.", "Permette al monitor di seguire gli FPS nei giochi DirectX 11 a schermo intero che non lo supportano da soli."),
                 new Txt("Smoother motion in those games only. G-SYNC or FreeSync must also be on in the graphics card's app.", "Più fluidità solo in quei giochi. G-SYNC o FreeSync va attivato anche nell'app della scheda video."),
                 new Txt("Variable refresh can make some OLED monitors flicker.", "La frequenza variabile può causare sfarfallio su alcuni monitor OLED."),
-                new Txt("Opinions are split on the Blur Busters forum: some leave it on, others use it only when a game needs it.", "Nel forum Blur Busters i pareri sono divisi: alcuni la lasciano attiva, altri la usano solo se serve a un gioco."));
+                new Txt("Microsoft made it for games without their own support. Forum users disagree on whether to leave it on for every game.", "Microsoft l'ha pensata per i giochi che non lo supportano da soli. Nei forum i pareri sono divisi: non tutti la lasciano attiva per ogni gioco."));
             Add("gpu-scheduling", Worth.Depends, "https://www.engadget.com/2300281/hardware-accelerated-gpu-scheduling-not-best-fit-cheap-gpu-reason/",
                 new Txt("The graphics card organizes its own work instead of Windows doing it.", "La scheda video organizza da sola il proprio lavoro, invece di Windows."),
                 new Txt("Needed for DLSS Frame Generation. Otherwise average FPS hardly changes.", "Serve per DLSS Frame Generation. Altrimenti la media degli FPS cambia pochissimo."),
                 new Txt("Uses more graphics memory. With 6 or 8 GB it can cause stutter, so test your games.", "Usa più memoria video. Con 6 o 8 GB può causare scatti: prova i tuoi giochi."),
-                new Txt("Tom's Hardware measured less than 1% either way in 2020. Several forum users report stutter that stopped when they turned it off.", "Tom's Hardware ha misurato meno dell'1% di differenza nel 2020. Diversi utenti segnalano scatti spariti dopo averla disattivata."));
+                new Txt("Tom's Hardware measured less than 1% either way in 2020. A newer test found that it can slow down cards with 8 GB of memory.", "Tom's Hardware ha misurato meno dell'1% di differenza nel 2020. Un test più recente mostra che può rallentare le schede con 8 GB di memoria."));
             Add("nvidia-max-power", Worth.Depends, "https://forums.guru3d.com/threads/any-reason-not-to-enable-prefer-max-performance-for-individual-game-profiles-thanks.442502/",
                 new Txt("Stops the NVIDIA card from lowering its speed when a program does not need all of it.", "Impedisce alla scheda NVIDIA di rallentare quando un programma non la usa tutta."),
                 new Txt("Can remove stutter in light or older games. Demanding games already run at full speed.", "Può eliminare gli scatti nei giochi leggeri o vecchi. Quelli pesanti usano già la velocità massima."),
-                new Txt("In one test the idle PC used 30 to 40 watts more. The fans may run more often.", "In un test il PC a riposo consumava da 30 a 40 watt in più. Le ventole possono girare più spesso."),
+                new Txt("The card uses more power, even on the desktop. The fans may run more often.", "La scheda consuma di più, anche sul desktop. Le ventole possono girare più spesso."),
                 new Txt("On Guru3D about six users say it fixed stutter and two or three saw no change. Many set it only for the games that need it.", "Su Guru3D circa sei utenti dicono che ha risolto gli scatti, due o tre non hanno visto differenze. Molti la usano solo per i giochi che ne hanno bisogno."));
 
             // ----- input lag
@@ -153,9 +153,9 @@ namespace PCOptimizer
                 new Txt("A bit of free memory. Useful mainly with 8 GB of RAM or less.", "Un po' di memoria libera. Utile soprattutto con 8 GB di RAM o meno."),
                 new Txt("Edge opens more slowly, and its extensions cannot send notifications while it is closed.", "Edge si apre più lentamente e le sue estensioni non inviano notifiche quando è chiuso."), none);
             Add("onedrive", Worth.Comfort, "https://support.microsoft.com/en-us/office/turn-off-disable-or-uninstall-onedrive-f32a17ce-3336-40fe-9c38-6efb09f944b0",
-                new Txt("Runs Microsoft's own uninstaller, then clears OneDrive's settings, leftover folders and File Explorer entry. Windows' small OneDrive installer stays, so that Undo works.", "Avvia la disinstallazione ufficiale di Microsoft, poi elimina impostazioni, cartelle rimaste e voce in Esplora file. Resta il piccolo programma di installazione di Windows, che serve per Ripristina."),
+                new Txt("Runs Microsoft's own uninstaller, then clears OneDrive's settings, leftover folders and File Explorer entry. Windows' own OneDrive installer stays, so that Undo works.", "Avvia la disinstallazione ufficiale di Microsoft, poi elimina impostazioni, cartelle rimaste e voce in Esplora file. Resta il programma di installazione incluso in Windows, che serve per Ripristina."),
                 new Txt("One less program in the background and at startup. Do not expect more FPS.", "Un programma in meno in background e all'avvio. Non aspettarti più FPS."),
-                new Txt("Files no longer sync or back up. Files that are only online do not open from this PC, only at onedrive.com. After Undo you must sign in again.", "I file non si sincronizzano più. Quelli solo online non si aprono da questo PC, ma solo su onedrive.com. Dopo Ripristina devi accedere di nuovo."),
+                new Txt("Files no longer sync or back up. Files that are only online do not open from this PC, only at onedrive.com. After Undo you must sign in again.", "I file non vengono più sincronizzati né salvati nel backup. Quelli solo online non si aprono da questo PC, ma solo su onedrive.com. Dopo Ripristina devi accedere di nuovo."),
                 new Txt("Microsoft says that uninstalling deletes no files, and that they stay available at onedrive.com.", "Microsoft dice che la disinstallazione non elimina file e che restano disponibili su onedrive.com."));
             Add("transparency", Worth.Comfort, null,
                 new Txt("Makes the taskbar, Start and windows solid instead of see-through.", "Rende la barra, Start e le finestre opache invece che trasparenti."),
@@ -218,7 +218,7 @@ namespace PCOptimizer
                 new Txt("An older report says Xbox achievements stop unlocking. If that happens, press Undo and restart.", "Secondo una vecchia segnalazione gli obiettivi Xbox non si sbloccano più. Se succede, premi Ripristina e riavvia."),
                 new Txt("In Chris Titus' Standard preset. A user on Microsoft's forum says some data is still sent.", "Nel profilo Standard di Chris Titus. Un utente del forum Microsoft dice che alcuni dati vengono inviati comunque."));
             Add("activity-history", Worth.Comfort, titus,
-                new Txt("Stops Windows from recording your activity and from sending it to your Microsoft account.", "Impedisce a Windows di registrare le tue attività e di inviarle al tuo account Microsoft."),
+                new Txt("Stops Windows from keeping its own list of your activities. It does not touch the recent files in Start, File Explorer and right-click menus.", "Impedisce a Windows di tenere un proprio elenco delle tue attività. Non tocca i file recenti in Start, Esplora file e menu del tasto destro."),
                 new Txt("More privacy. FPS does not change.", "Più privacy. Gli FPS non cambiano."),
                 new Txt("You cannot continue an activity from another device. Clipboard history still works.", "Non puoi riprendere un'attività da un altro dispositivo. La cronologia degli Appunti funziona ancora."),
                 new Txt("In Chris Titus' Standard preset. Microsoft describes it as a privacy setting.", "Nel profilo Standard di Chris Titus. Microsoft la descrive come impostazione di privacy."));
@@ -240,7 +240,7 @@ namespace PCOptimizer
             Add("location", Worth.Comfort, titus,
                 new Txt("The same as turning off Location services in Settings, for everyone who uses this PC.", "Come disattivare i servizi di posizione in Impostazioni, per tutti gli utenti di questo PC."),
                 new Txt("More privacy. FPS does not change.", "Più privacy. Gli FPS non cambiano."),
-                new Txt("Local weather, maps, the automatic time zone and Find my device stop working. So may apps that scan Wi-Fi networks. Leave it on if you might lose this laptop.", "Meteo locale, mappe, fuso orario automatico e Trova il mio dispositivo non funzionano più, e forse le app che analizzano il Wi-Fi. Lasciala attiva se temi di perdere il portatile."),
+                new Txt("Local weather, maps, the automatic time zone and Find my device stop working. So may apps that scan Wi-Fi networks. Do not use this on a laptop you might lose.", "Meteo locale, mappe, fuso orario automatico e Trova il mio dispositivo non funzionano più, e forse le app che analizzano il Wi-Fi. Non usarla se temi di perdere il portatile."),
                 new Txt("In Chris Titus' Standard preset. He also turns off the location service itself, which this app leaves alone.", "Nel profilo Standard di Chris Titus. Lui disattiva anche il servizio di posizione, che questa app non tocca."));
             Add("ai-features", Worth.Comfort, "https://learn.microsoft.com/en-us/windows/client-management/manage-notepad",
                 new Txt("Uses two Windows policies: one hides AI in Notepad, the other stops Recall from saving your screen.", "Usa due criteri di Windows: uno nasconde l'IA nel Blocco note, l'altro impedisce a Richiamo di salvare lo schermo."),
@@ -252,7 +252,7 @@ namespace PCOptimizer
             Add("gpu", Worth.Depends, null,
                 new Txt("Tells Windows to run this game on the faster of the two graphics cards.", "Dice a Windows di usare per questo gioco la più veloce delle due schede video."),
                 new Txt("A very big gain if the game was using the slow one. Nothing if it already used the right one, as most do.", "Un guadagno enorme se il gioco usava quella lenta. Nulla se usava già quella giusta, come quasi sempre accade."),
-                new Txt("On a laptop the game uses more battery.", "Su un portatile il gioco consuma più batteria."),
+                new Txt("On a laptop the game uses more battery. Some games, such as Roblox, move to a new folder with every update: tick them again then.", "Su un portatile il gioco consuma più batteria. Alcuni giochi, come Roblox, cambiano cartella a ogni aggiornamento: in quel caso selezionali di nuovo."),
                 new Txt("Not needed on most desktop PCs. Check it if one game runs far worse than expected.", "Non serve sulla maggior parte dei PC fissi. Controllala se un gioco va molto peggio del previsto."));
             Add("startup", Worth.Comfort, null,
                 new Txt("Stops this program from opening with Windows, the same way Task Manager does.", "Impedisce a questo programma di aprirsi con Windows, come fa Gestione attività."),

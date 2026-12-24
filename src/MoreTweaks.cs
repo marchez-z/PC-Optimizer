@@ -17,7 +17,8 @@ namespace PCOptimizer
         [DllImport("powrprof.dll", CharSet = CharSet.Unicode)] static extern uint PowerWriteFriendlyName(IntPtr root, ref Guid plan, IntPtr sub, IntPtr setting, string name, uint size);
 
         public static readonly Guid Ours = new Guid("6f1d9a52-3c7e-4b8a-9e21-0c5a7d42b916"), High = new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
-        static readonly Guid Balanced = new Guid("381b4222-f694-41f0-9685-ff5bb260df2e"), Saver = new Guid("a1841308-3541-4fab-bc81-f71556f20b4a");
+        public static readonly Guid Balanced = new Guid("381b4222-f694-41f0-9685-ff5bb260df2e");
+        static readonly Guid Saver = new Guid("a1841308-3541-4fab-bc81-f71556f20b4a");
         const string Name = "PC Optimizer";
 
         static readonly Guid Disk = new Guid("0012ee47-9041-4b5d-9b77-535fba8b1442"), Sleep = new Guid("238c9fa8-0aad-41ed-83f4-97be242c8f20"), Screen = new Guid("7516b95f-f776-4464-8c53-06167f40cc99");
@@ -45,10 +46,14 @@ namespace PCOptimizer
         {
             if (Native.HasBattery()) return Txt.T("Laptop: this would drain the battery and add heat.", "Portatile: consumerebbe la batteria e scalderebbe di più.");
             if (Hardware.Cpu.Contains("X3D")) return Txt.T("Ryzen X3D processors work best on the Balanced plan.", "I Ryzen X3D rendono meglio con il piano Bilanciato.");
+            Guid g = InUse();
+            if (!IsOn() && g != Balanced && g != Saver && g != High) return Txt.T("This PC uses another plan, so it is left alone: ", "Questo PC usa un altro piano, che non viene toccato: ") + Show(g.ToString());
             return PowerSettingTweak.Plans().Contains(High) ? null : Txt.T("This PC has no High performance plan.", "Questo PC non ha il piano Prestazioni elevate.");
         }
-        // Any other plan (Ultimate, or one made by the user) is a deliberate choice: leave it.
-        public override bool IsOn() { Guid g = InUse(); return g != Balanced && g != Saver && g != High; }
+        /// What kind of plan it is: 1 = made for performance. A balanced plan from a PC maker is none.
+        static readonly PowerSettingTweak Kind = new PowerSettingTweak { Sub = new Guid("fea3413e-7e05-4911-9a71-700331f1c294"), Setting = new Guid("245d8541-3943-4422-b025-13a784f679b7") };
+        // Any other plan (Ultimate, or one made by the user) is a deliberate choice: never replace it.
+        public override bool IsOn() { Guid g = InUse(); uint kind; return g == Plan || g != Balanced && g != Saver && g != High && Kind.TryRead(g, out kind) && kind == 1; }
         public override string Current() { return Txt.T("Plan in use: ", "Piano in uso: ") + Show(InUse().ToString()); }
         public override Dictionary<string, string> Capture() { return new Dictionary<string, string> { { "plan", InUse().ToString() } }; }
         protected override string Label(string key) { return Txt.T("Power plan", "Piano"); }
@@ -77,11 +82,16 @@ namespace PCOptimizer
             foreach (PowerSettingTweak o in Kept) if (o.TryRead(before, out v)) o.Write(Plan, v);
         }
 
+        public override bool Restored(Dictionary<string, string> saved, Dictionary<string, string> now) { return now["plan"] != Plan.ToString() && !PowerSettingTweak.Plans().Contains(Plan); }
+
         void Delete() { if (PowerSettingTweak.Plans().Contains(Plan)) Check(PowerDeleteScheme(IntPtr.Zero, ref Plan)); }
 
         public override void Restore(Dictionary<string, string> saved)
         {
+            // The user has chosen another plan since: keep that one.
+            if (InUse() != Plan) { Delete(); return; }
             Guid old = new Guid(saved["plan"]);
+            if (!PowerSettingTweak.Plans().Contains(old)) old = Balanced;
             if (!PowerSettingTweak.Plans().Contains(old)) throw new InvalidDataException(Txt.T("The earlier power plan is no longer on this PC. Choose one in Windows.", "Il piano precedente non è più su questo PC. Scegline uno in Windows."));
             Use(old);
             if (old != Plan) Delete();
@@ -137,6 +147,8 @@ namespace PCOptimizer
         {
             // The plan in use is the one that matters; the others are switched the same way.
             string plan = Native.GetPowerPlan().ToString();
+            // Our own plan may have been made in the same run.
+            if (!before.ContainsKey(plan)) plan = before.Keys.FirstOrDefault(k => after.ContainsKey(k) && before[k] != after[k]) ?? plan;
             return before.ContainsKey(plan) && after.ContainsKey(plan) && before[plan] != after[plan] ? Txt.T("Power saving: ", "Risparmio energetico: ") + Mode(before[plan]) + " → " + Mode(after[plan]) : "";
         }
         /// A plan that was deleted since needs nothing back.
@@ -149,7 +161,10 @@ namespace PCOptimizer
             {
                 string s;
                 // Our own plan may be newer than the saved values: it was copied from High performance, so it follows that one back.
-                if (saved.TryGetValue(p.ToString(), out s) || p == PowerTweak.Ours && saved.TryGetValue(PowerTweak.High.ToString(), out s)) Write(p, uint.Parse(s));
+                if (saved.TryGetValue(p.ToString(), out s) || p == PowerTweak.Ours && saved.TryGetValue(PowerTweak.High.ToString(), out s)) { Write(p, uint.Parse(s)); continue; }
+                // So may a plan the user made meanwhile, which copied our value.
+                uint now;
+                if (TryRead(p, out now) && now == Target && saved.TryGetValue(PowerTweak.Balanced.ToString(), out s)) Write(p, uint.Parse(s));
             }
             Native.SetPowerPlan(Native.GetPowerPlan()); // makes Windows reread the plan in use
         }

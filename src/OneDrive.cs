@@ -23,6 +23,10 @@ namespace PCOptimizer
             public List<string> Shared = new List<string>();
             /// Leftover folders and files.
             public List<string> Extra = new List<string>();
+            /// Cleared if possible, but shared by all accounts, so another one may own it and keep it.
+            public List<string> Common = new List<string>();
+            /// Whether an installer is still at work, or null.
+            public Func<bool> Busy;
             /// Windows' own copy of the installer. Never deleted: undo needs it, and Windows would put it back.
             public List<string> Setups = new List<string>();
             /// Put before every registry path below CurrentUser.
@@ -57,7 +61,9 @@ namespace PCOptimizer
             {
                 Own = Path.Combine(local, @"Microsoft\OneDrive"),
                 Shared = { Path.Combine(at(Environment.SpecialFolder.ProgramFiles), "Microsoft OneDrive"), Path.Combine(at(Environment.SpecialFolder.ProgramFilesX86), "Microsoft OneDrive") },
-                Extra = { Path.Combine(at(Environment.SpecialFolder.CommonApplicationData), "Microsoft OneDrive"), Path.Combine(Path.GetPathRoot(windows), "OneDriveTemp", sid), Path.Combine(at(Environment.SpecialFolder.Programs), "OneDrive.lnk") },
+                Common = { Path.Combine(at(Environment.SpecialFolder.CommonApplicationData), "Microsoft OneDrive") },
+                Busy = () => Process.GetProcessesByName("OneDriveSetup").Length > 0,
+                Extra = { Path.Combine(Path.GetPathRoot(windows), "OneDriveTemp", sid), Path.Combine(at(Environment.SpecialFolder.Programs), "OneDrive.lnk") },
                 Setups = { Path.Combine(windows, @"System32\OneDriveSetup.exe"), Path.Combine(windows, @"SysWOW64\OneDriveSetup.exe") },
                 Profile = at(Environment.SpecialFolder.UserProfile),
                 Trash = Path.GetTempPath(), TempParent = Path.Combine(Path.GetPathRoot(windows), "OneDriveTemp"),
@@ -91,11 +97,22 @@ namespace PCOptimizer
         {
             List<string> left = new List<string>();
             foreach (string k in Keys) using (RegistryKey r = Registry.CurrentUser.OpenSubKey(pc.Root + k)) if (r != null) left.Add(@"HKCU\" + k);
-            foreach (string[] v in Values) using (RegistryKey r = Registry.CurrentUser.OpenSubKey(pc.Root + v[0])) if (r != null && r.GetValue(v[1]) != null) left.Add(@"HKCU\" + v[0] + "|" + v[1]);
+            // The switch in StartupApproved does nothing without its program, and the Startup apps section may have just written it.
+            foreach (string[] v in Values.Where(v => !v[0].Contains("StartupApproved"))) using (RegistryKey r = Registry.CurrentUser.OpenSubKey(pc.Root + v[0])) if (r != null && r.GetValue(v[1]) != null) left.Add(@"HKCU\" + v[0] + "|" + v[1]);
             if (Directory.Exists(pc.Own)) left.Add(pc.Own);
-            left.AddRange(pc.Extra.Where(p => Directory.Exists(p) || File.Exists(p)));
+            left.AddRange(pc.Extra.Where(p => (Directory.Exists(p) || File.Exists(p)) && !Vault(p)));
             if (pc.HasPackage()) left.Add(Family);
             return left;
+        }
+
+        static bool IsDisk(string file) { return file.EndsWith(".vhdx", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".vhd", StringComparison.OrdinalIgnoreCase); }
+
+        /// OneDrive keeps the Personal Vault as an encrypted disk file in its temporary folder. Files in it may exist nowhere else.
+        static bool Vault(string folder)
+        {
+            try { return Directory.Exists(folder) && Directory.EnumerateFiles(folder, "*.vhd*", SearchOption.AllDirectories).Any(IsDisk); }
+            catch (UnauthorizedAccessException) { return true; }
+            catch (IOException) { return true; }
         }
 
         /// The folders with the user's files. Must be read before the settings that name them are gone.
@@ -130,6 +147,8 @@ namespace PCOptimizer
         }
         public override Dictionary<string, string> Capture() { return new Dictionary<string, string> { { StateKey, InstalledMine() ? Mine : SharedFolder() != null ? Everybody : Missing } }; }
         protected override string Show(string value) { return value == Missing ? Txt.T("not installed", "non installato") : Txt.T("installed", "installato"); }
+        /// For one account or for everybody: back is back.
+        public override bool Restored(Dictionary<string, string> saved, Dictionary<string, string> now) { return (saved[StateKey] == Missing) == (now[StateKey] == Missing); }
         /// Leftovers cannot be put back, only the program can.
         public override bool CanUndo(Dictionary<string, string> saved) { string was; return saved.TryGetValue(StateKey, out was) && was != Missing; }
 
@@ -161,6 +180,8 @@ namespace PCOptimizer
             Count(folders, most, out files, out online);
             List<string> s = new List<string>();
             s.Add(Installed() ? Txt.T("Remove OneDrive from this PC?", "Rimuovere OneDrive da questo PC?") : Txt.T("Clear what OneDrive left behind on this PC?", "Eliminare ciò che OneDrive ha lasciato su questo PC?"));
+            if (SharedFolder() != null) s.Add(Txt.T("It was installed for everybody, so every account on this PC loses it. Windows asks for administrator permission.", "È stato installato per tutti, quindi lo perdono tutti gli account di questo PC. Windows chiede il permesso di amministratore."));
+            if (pc.Extra.Any(Vault)) s.Add(Txt.T("OneDrive's Personal Vault is on this PC. Its file is not deleted, but without OneDrive it does not open: first check at onedrive.com that everything in it is there.", "Su questo PC c'è la Cassaforte personale di OneDrive. Il suo file non viene eliminato, ma senza OneDrive non si apre: prima controlla su onedrive.com che ci sia tutto."));
             if (files > 0) s.Add(Txt.T("Your files are not deleted. This folder stays: ", "I tuoi file non vengono eliminati. Questa cartella resta: ") + string.Join(", ", folders));
             if (online > 0) s.Add((files >= most ? Txt.T("At least ", "Almeno ") : "") + online + Txt.T(" of the files in it are only online. Without OneDrive they do not open from this PC: check at onedrive.com that they are there, and download what you need.", " dei file che contiene sono solo online. Senza OneDrive non si aprono da questo PC: controlla su onedrive.com che ci siano e scarica quelli che ti servono."));
             s.Add(!Installed() ? Txt.T("This cannot be undone.", "Non si può annullare.")
@@ -198,7 +219,14 @@ namespace PCOptimizer
             if (pc.HasPackage()) try { pc.RemovePackage(); } catch (Exception) { }
             foreach (string k in Keys) try { Registry.CurrentUser.DeleteSubKeyTree(pc.Root + k, false); } catch (Exception) { }
             foreach (string[] v in Values) try { using (RegistryKey r = Registry.CurrentUser.OpenSubKey(pc.Root + v[0], true)) if (r != null) r.DeleteValue(v[1], false); } catch (Exception) { }
-            foreach (string p in pc.Extra.Concat(new[] { pc.Own })) Clear(p);
+            // Files the uninstaller still holds are free a moment later.
+            if (pc.Busy != null) Wait(() => !pc.Busy());
+            for (int waited = 0; ; waited += 500)
+            {
+                foreach (string p in pc.Extra.Concat(pc.Common).Concat(new[] { pc.Own })) Clear(p);
+                if (waited >= 5000 || waited >= pc.WaitMs || Leftovers().Count == 0) break;
+                Thread.Sleep(500);
+            }
             if (pc.TempParent != null) RemoveIfEmpty(pc.TempParent);
             foreach (string f in folders) if (!pc.KnownFolders.Any(k => !string.IsNullOrEmpty(k) && Within(f, k))) RemoveIfEmpty(f);
             List<string> left = Leftovers();
@@ -219,6 +247,7 @@ namespace PCOptimizer
         /// Deletes one of OneDrive's own files or folders. A file still in use can be moved, though not deleted, so it goes to the temporary folder.
         void Clear(string path)
         {
+            if (IsDisk(path)) return;
             if (File.Exists(path)) { Discard(path); return; }
             if (!Directory.Exists(path)) return;
             try
@@ -226,7 +255,7 @@ namespace PCOptimizer
                 // A link is removed, never followed.
                 if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
                 {
-                    foreach (string f in Directory.GetFiles(path)) Discard(f);
+                    foreach (string f in Directory.GetFiles(path).Where(f => !IsDisk(f))) Discard(f);
                     foreach (string d in Directory.GetDirectories(path)) Clear(d);
                 }
                 File.SetAttributes(path, FileAttributes.Directory);
