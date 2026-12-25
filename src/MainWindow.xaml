@@ -4,7 +4,10 @@
         WindowStartupLocation="CenterScreen" Background="#08060D" Foreground="#F2EDFB"
         FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
-    <LinearGradientBrush x:Key="Neon" StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#6D28D9" Offset="0"/><GradientStop Color="#A32BEE" Offset="1"/></LinearGradientBrush>
+    <LinearGradientBrush x:Key="Neon" StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#5B2BE0" Offset="0"/><GradientStop Color="#9333EA" Offset="0.55"/><GradientStop Color="#C026D3" Offset="1"/></LinearGradientBrush>
+    <LinearGradientBrush x:Key="NeonOver" StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#6A3AE8" Offset="0"/><GradientStop Color="#9D3FF0" Offset="0.55"/><GradientStop Color="#C026D3" Offset="1"/></LinearGradientBrush>
+    <LinearGradientBrush x:Key="SideFill" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#170F2A" Offset="0"/><GradientStop Color="#0B0813" Offset="1"/></LinearGradientBrush>
+    <LinearGradientBrush x:Key="FooterFill" StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#0D0916" Offset="0.3"/><GradientStop Color="#1C1034" Offset="1"/></LinearGradientBrush>
     <Style x:Key="Icon" TargetType="TextBlock"><Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/><Setter Property="FontSize" Value="17"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
     <Style x:Key="Focus"><Setter Property="Control.Template"><Setter.Value><ControlTemplate>
       <Rectangle Margin="-3" RadiusX="10" RadiusY="10" Stroke="#E9D5FF" StrokeThickness="2"/></ControlTemplate></Setter.Value></Setter></Style>
@@ -21,6 +24,7 @@
           <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#2A2040"/><Setter TargetName="b" Property="BorderBrush" Value="#A855F7"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#3D2A63"/><Setter TargetName="b" Property="BorderBrush" Value="#C061FF"/></Trigger>
           <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.4"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -34,7 +38,8 @@
         <Border x:Name="b" Background="{StaticResource Neon}" CornerRadius="10" Padding="{TemplateBinding Padding}">
           <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></Grid>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#8B2BE2"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource NeonOver}"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#5B1FB8"/></Trigger>
           <Trigger Property="IsEnabled" Value="False"><Setter TargetName="glow" Property="Visibility" Value="Collapsed"/><Setter TargetName="b" Property="Background" Value="#241B36"/><Setter Property="Foreground" Value="#9A90AF"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -42,7 +47,7 @@
     <Style x:Key="Link" TargetType="Button">
       <Setter Property="Foreground" Value="#C99BFF"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="4,2"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="Transparent" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
-        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="White"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="White"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter Property="Foreground" Value="#C061FF"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
 
     <Style x:Key="Nav" TargetType="RadioButton">
@@ -53,7 +58,8 @@
           <ContentPresenter Margin="{TemplateBinding Padding}"/></DockPanel></Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#171122"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#22153A"/><Setter TargetName="bar" Property="Background" Value="#C061FF"/><Setter Property="Foreground" Value="White"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}"/><Setter TargetName="bar" Property="Background" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}"/><Setter Property="Foreground" Value="White"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#2E1C4F"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
 
@@ -61,17 +67,18 @@
       <Setter Property="Foreground" Value="#F2EDFB"/><Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="196"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton"><Grid>
         <Border x:Name="glow" Background="#A32BEE" CornerRadius="14" Visibility="Collapsed"><Border.Effect><DropShadowEffect Color="#B44CFF" BlurRadius="30" ShadowDepth="0" Opacity="0.65"/></Border.Effect></Border>
-        <Border x:Name="b" Background="#120E1C" BorderBrush="#2B2140" BorderThickness="1.5" CornerRadius="14" Padding="18,16"><ContentPresenter/></Border></Grid>
+        <Border x:Name="b" BorderBrush="#2B2140" BorderThickness="1.5" CornerRadius="14" Padding="18,16"><Border.Background><LinearGradientBrush EndPoint="0.7,1"><GradientStop Color="#19132A" Offset="0"/><GradientStop Color="#110D1A" Offset="1"/></LinearGradientBrush></Border.Background><ContentPresenter/></Border></Grid>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#7A45C4"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="glow" Property="Visibility" Value="Visible"/><Setter TargetName="b" Property="Background" Value="#1D1230"/><Setter TargetName="b" Property="BorderBrush" Value="#C061FF"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="glow" Property="Visibility" Value="Visible"/><Setter TargetName="b" Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}"/><Setter TargetName="b" Property="BorderBrush" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#2A1A47"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
 
     <Style TargetType="TextBox">
       <Setter Property="Foreground" Value="#F2EDFB"/><Setter Property="CaretBrush" Value="#F2EDFB"/><Setter Property="SelectionBrush" Value="#A855F7"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
-        <Border x:Name="b" Background="#171122" BorderBrush="#3A2D57" BorderThickness="1" CornerRadius="8" Padding="9,8"><ScrollViewer x:Name="PART_ContentHost"/></Border>
+        <Border x:Name="b" Background="#171122" BorderBrush="#3A2D57" BorderThickness="1" CornerRadius="8" Padding="9,8,30,8"><ScrollViewer x:Name="PART_ContentHost"/></Border>
         <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#C061FF"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -88,11 +95,40 @@
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="#C99BFF"/></Trigger>
           <Trigger Property="IsChecked" Value="True"><Setter TargetName="tick" Property="Visibility" Value="Visible"/>
             <Setter TargetName="box" Property="Background" Value="#9333EA"/><Setter TargetName="box" Property="BorderBrush" Value="#C061FF"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="White"/></Trigger>
           <Trigger Property="IsEnabled" Value="False"><Setter TargetName="box" Property="Opacity" Value="0.3"/></Trigger>
           <Trigger Property="Tag" Value="active"><Setter TargetName="tick" Property="Visibility" Value="Visible"/><Setter TargetName="tick" Property="Stroke" Value="#6EE7B0"/>
             <Setter TargetName="box" Property="BorderBrush" Value="Transparent"/><Setter TargetName="box" Property="Opacity" Value="1"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
+
+    <!-- Says its state three times: in a word, by the side the knob is on, and by its colour. -->
+    <Style x:Key="Switch" TargetType="ToggleButton">
+      <Setter Property="Foreground" Value="#B9B0CB"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource FocusInside}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
+        <Border x:Name="b" Background="Transparent" CornerRadius="8" Padding="10,4,8,4"><DockPanel>
+          <Border x:Name="track" DockPanel.Dock="Right" Width="38" Height="20" CornerRadius="10" BorderThickness="1.5" BorderBrush="#8E7FAE" Background="Transparent" Margin="9,0,0,0">
+            <Border x:Name="knob" Width="11" Height="11" CornerRadius="5.5" Background="#A9A0BC" HorizontalAlignment="Left" Margin="3,0"/></Border>
+          <TextBlock x:Name="state" DockPanel.Dock="Right" Text="{TemplateBinding Tag}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <ContentPresenter VerticalAlignment="Center"/></DockPanel></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#171122"/><Setter TargetName="track" Property="BorderBrush" Value="#C99BFF"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="track" Property="Background" Value="{StaticResource Neon}"/><Setter TargetName="track" Property="BorderBrush" Value="#C061FF"/>
+            <Setter TargetName="knob" Property="Background" Value="White"/><Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="state" Property="Foreground" Value="White"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#2E1C4F"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+
+    <!-- Round like everything else. Windows' own bar also keeps a gleam running all the time; this one moves only while the end is not known. -->
+    <Style TargetType="ProgressBar"><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
+      <Grid ClipToBounds="True"><Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="3"/>
+        <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="3"/>
+        <Border x:Name="run" Visibility="Collapsed" Width="130" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="3"><Border.RenderTransform><TranslateTransform X="-130"/></Border.RenderTransform></Border></Grid>
+      <ControlTemplate.Triggers><Trigger Property="IsIndeterminate" Value="True">
+        <Setter TargetName="PART_Indicator" Property="Visibility" Value="Collapsed"/><Setter TargetName="run" Property="Visibility" Value="Visible"/>
+        <Trigger.EnterActions><BeginStoryboard x:Name="go"><Storyboard Timeline.DesiredFrameRate="60"><DoubleAnimation Storyboard.TargetName="run" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" From="-130" To="440" Duration="0:0:1.4" RepeatBehavior="Forever"><DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.EnterActions>
+        <Trigger.ExitActions><StopStoryboard BeginStoryboardName="go"/></Trigger.ExitActions></Trigger></ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter></Style>
 
     <Style TargetType="ToolTip"><Setter Property="Background" Value="#1D172B"/><Setter Property="Foreground" Value="#F2EDFB"/><Setter Property="BorderBrush" Value="#3A2D57"/><Setter Property="MaxWidth" Value="380"/></Style>
     <!-- A press above or below the bar scrolls by one page. -->
@@ -111,29 +147,31 @@
   </Window.Resources>
 
   <DockPanel>
-    <Border DockPanel.Dock="Left" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="1" Width="248" Background="#0E0A17" BorderBrush="#1F1730" BorderThickness="0,0,1,0">
-      <DockPanel Margin="14,20,14,16">
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="8,0,0,22">
+    <Border DockPanel.Dock="Left" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="1" Width="248" Background="{StaticResource SideFill}" BorderBrush="#1F1730" BorderThickness="0,0,1,0">
+      <DockPanel x:Name="Side" Margin="14,20,14,16">
+        <StackPanel x:Name="Brand" DockPanel.Dock="Top" Orientation="Horizontal" Margin="8,0,0,22">
           <Grid Width="36" Height="36">
             <Border CornerRadius="10" Background="#A32BEE"><Border.Effect><DropShadowEffect Color="#B44CFF" BlurRadius="18" ShadowDepth="0" Opacity="0.7"/></Border.Effect></Border>
             <Border CornerRadius="10" Background="{StaticResource Neon}"/>
             <Path Data="M13,3 L5.5,13.5 L11,13.5 L10,21 L18.5,10 L13,10 Z" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center" Stretch="Uniform" Height="21"/></Grid>
           <TextBlock Text="PC Optimizer" FontSize="18" FontWeight="Bold" VerticalAlignment="Center" Margin="12,0,0,0"/></StackPanel>
-        <Grid DockPanel.Dock="Top" Margin="0,0,0,14">
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,12">
           <TextBox x:Name="Search" MaxLength="60" TabIndex="1"/>
           <StackPanel x:Name="SearchHint" Orientation="Horizontal" IsHitTestVisible="False" Margin="12,0,0,0">
             <TextBlock Style="{StaticResource Icon}" Text="&#xE721;" FontSize="14" Foreground="#A9A0BC"/><TextBlock x:Name="SearchText" Foreground="#A9A0BC" Margin="10,0,0,1" VerticalAlignment="Center"/></StackPanel>
+          <Button x:Name="SearchClear" Style="{StaticResource Link}" TabIndex="2" Padding="8" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0" Visibility="Collapsed"><TextBlock Style="{StaticResource Icon}" Text="&#xE711;" FontSize="11"/></Button>
         </Grid>
-        <StackPanel DockPanel.Dock="Bottom" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="3" Margin="0,12,0,0">
+        <StackPanel DockPanel.Dock="Bottom" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="3" Margin="0,8,0,0">
+          <ToggleButton x:Name="Motion" Style="{StaticResource Switch}" Margin="0,0,0,4"/>
           <Button x:Name="Update" Margin="0,0,0,8" Visibility="Collapsed"/>
           <DockPanel><Button x:Name="Language" DockPanel.Dock="Right" Margin="8,0,0,0"/><Button x:Name="Rescan"/></DockPanel>
-          <TextBlock x:Name="Version" Foreground="#9A90AF" FontSize="12" HorizontalAlignment="Center" Margin="0,12,0,0"/>
-          <Button x:Name="Licence" Style="{StaticResource Link}" FontSize="12" HorizontalAlignment="Center" Margin="0,4,0,0"/></StackPanel>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0"><TextBlock x:Name="Version" Foreground="#9A90AF" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
+            <Button x:Name="Licence" Style="{StaticResource Link}" FontSize="12"/></StackPanel></StackPanel>
         <!-- The scroll bar has its place in the margin, so nothing becomes narrower when it appears. -->
         <ScrollViewer x:Name="NavScroll" Margin="0,0,-14,0" VerticalScrollBarVisibility="Auto" Focusable="False" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.TabIndex="2"><StackPanel x:Name="Nav" Width="219" HorizontalAlignment="Left"/></ScrollViewer>
       </DockPanel>
     </Border>
-    <Border x:Name="Footer" DockPanel.Dock="Bottom" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="3" Background="#0E0A17" BorderBrush="#1F1730" BorderThickness="0,1,0,0" Padding="32,16,32,18">
+    <Border x:Name="Footer" DockPanel.Dock="Bottom" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="3" Background="{StaticResource FooterFill}" BorderBrush="#1F1730" BorderThickness="0,1,0,0" Padding="32,16,32,18">
         <StackPanel>
           <TextBlock x:Name="Message" TextWrapping="Wrap" Margin="0,0,0,12" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
           <DockPanel x:Name="ApplyBar">

@@ -56,6 +56,8 @@ namespace PCOptimizer
         public virtual bool Restored(Dictionary<string, string> saved, Dictionary<string, string> now) { return Engine.Same(saved, now); }
         /// False when there would be nothing to put back.
         public virtual bool CanUndo(Dictionary<string, string> saved) { return true; }
+        /// What an error number of the administrator part means for this setting, as a whole sentence, or null.
+        public virtual string Explain(int code) { return null; }
         public abstract bool IsOn();
         public abstract string Current();
         public abstract Dictionary<string, string> Capture();
@@ -307,11 +309,13 @@ namespace PCOptimizer
         public bool Undo, RestorePoint, TurnOnProtection, ListPoints, EmptyCache, DriverFiles, OldDrivers;
         public string JournalDir, Sid, Signal;
         public List<string> Ids, DeletePoints;
+        /// Id of one of Dns.Providers, never an address.
+        public string Dns;
         /// Told when permission was given, and after each finished step. Not part of what is handed over.
         [ScriptIgnore] public Action Started = () => { }, Step = () => { };
     }
 
-    public class Engine
+    public partial class Engine
     {
         public const int BitRestoreFailed = 1, BitRestoreRecent = 2, BitTweakFailed = 4, BitFinished = 8, Cancelled = -1;
         public readonly Journal Journal;
@@ -395,7 +399,8 @@ namespace PCOptimizer
             try
             {
                 Dictionary<string, string> now = t.Capture();
-                if (!before.Keys.All(now.ContainsKey) || !Same(before, now)) return;
+                // A DNS list that was missing comes back empty, and both mean automatic.
+                if (!before.Keys.All(now.ContainsKey) || !(t is DnsTweak ? t.Restored(before, now) : Same(before, now))) return;
                 if (earlier == null) Journal.Delete(t.Id); else Journal.Write(t.Id, earlier);
             }
             catch (Exception) { } // too much undo data is harmless, too little is not
@@ -431,7 +436,7 @@ namespace PCOptimizer
             Steps steps = new Steps(Progress, names);
             if (ready.Count > 0 && (admin.Count > 0 || restorePoint))
             {
-                try { flags = Ask(new Job { Ids = admin, RestorePoint = restorePoint, TurnOnProtection = turnOnProtection, JournalDir = Journal.Dir }, steps); }
+                try { flags = Ask(new Job { Ids = admin, Dns = ready.OfType<DnsTweak>().Select(t => t.Asked).FirstOrDefault(), RestorePoint = restorePoint, TurnOnProtection = turnOnProtection, JournalDir = Journal.Dir }, steps); }
                 catch { foreach (Tweak t in ready) Forget(t, before[t.Id], earlier[t.Id]); throw; }
                 if (flags == Cancelled)
                 {
@@ -472,7 +477,9 @@ namespace PCOptimizer
                 try
                 {
                     r.Proof = t.Proof(before[t.Id], t.Capture());
-                    if (e == null && t.IsOn()) r.Outcome = Outcome.Done;
+                    string told = t.Admin && (flags & BitTweakFailed) != 0 ? t.Explain(flags >> 8) : null;
+                    if (told != null) { r.Outcome = Outcome.Failed; r.Error = told; }
+                    else if (e == null && t.IsOn()) r.Outcome = Outcome.Done;
                     else if (e is DeclinedException) r.Outcome = Outcome.Declined;
                     else { r.Outcome = Outcome.Failed; r.Error = e != null ? e.Message : AdminError(t, flags) + Txt.T("Windows did not keep the change.", "Windows non ha mantenuto la modifica."); }
                     // Nothing changed after all: there is nothing to undo.
@@ -521,7 +528,7 @@ namespace PCOptimizer
                         r.Proof = (r.Proof + " " + t.Gone(Journal.Load(t.Id), now)).Trim();
                         Journal.Delete(t.Id);
                     }
-                    else r.Error = e != null ? e.Message : AdminError(t, flags) + Txt.T("The original value could not be restored.", "Impossibile ripristinare il valore originale.");
+                    else r.Error = e != null ? e.Message : (AdminError(t, flags) + Txt.T("The original value could not be restored.", "Impossibile ripristinare il valore originale.") + " " + t.Gone(Journal.Load(t.Id), now)).Trim();
                 }
                 catch (Exception x) { r.Error = x.Message; useless = x is InvalidDataException; }
                 // Only this kind of error means that trying again can never help.
@@ -626,6 +633,8 @@ namespace PCOptimizer
                 try
                 {
                     if (t == null) throw new InvalidOperationException(id);
+                    DnsTweak dns = t as DnsTweak;
+                    if (dns != null && !job.Undo) dns.Choose(job.Dns, journal.Load(id));
                     if (job.Undo) t.Restore(journal.Load(id)); else t.Apply();
                 }
                 catch (Exception e)

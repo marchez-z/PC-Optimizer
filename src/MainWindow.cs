@@ -4,7 +4,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -20,6 +19,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
@@ -74,7 +74,7 @@ namespace PCOptimizer
         static string Short(string name) { return Regex.Replace(name, @"\((TM|R)\)|\s+\d+-Core Processor|\s+CPU @.*$", "").Trim(); }
     }
 
-    public class MainWindow
+    public partial class MainWindow
     {
         class Info { public Section Section; public string Icon; public Txt Title, Note; }
 
@@ -106,7 +106,7 @@ namespace PCOptimizer
         string page = "home";
         bool lastWasUndo, busy, picking, scanning;
 
-        class Group { public UIElement Page, All; public List<KeyValuePair<UIElement, string>> Rows = new List<KeyValuePair<UIElement, string>>();
+        class Group { public UIElement Page, All, Link; public List<KeyValuePair<UIElement, string>> Rows = new List<KeyValuePair<UIElement, string>>();
             public void Add(StackPanel list, UIElement row, params Txt[] words) { list.Children.Add(row); Rows.Add(new KeyValuePair<UIElement, string>(row, string.Join(" ", words.Select(w => w.Both)))); } }
         readonly List<Group> groups = new List<Group>(); // what the search looks through
         StackPanel found;
@@ -157,6 +157,9 @@ namespace PCOptimizer
         string ramError;
         bool looking;
         DateTime looked;
+        /// The marks on the result page, and whether that page is about to be seen for the first time.
+        readonly List<FrameworkElement> stamps = new List<FrameworkElement>();
+        bool fresh;
         readonly Settings.Data choices;
         // Without /f: Windows still lets programs ask about unsaved work.
         public Action RestartPc = () => Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/r /t 0") { UseShellExecute = false, CreateNoWindow = true });
@@ -164,7 +167,11 @@ namespace PCOptimizer
         public const string LicencePage = "https://github.com/marchez-z/PC-Optimizer/blob/main/LICENSE.txt";
         static string ProfileFilter { get { return Txt.T("PC Optimizer profile", "Profilo di PC Optimizer") + "|*.pcoprofile"; } }
 
-        static readonly Brush Panel = Paint("#120E1C"), Line = Paint("#2B2140"), White = Paint("#F2EDFB"), Soft = Paint("#A9A0BC"), Good = Paint("#6EE7B0"), Warn = Paint("#FFC861"), Accent = Paint("#C99BFF"), Bad = Paint("#FF8FA3"), Tint = Paint("#241638");
+        static readonly Brush Panel = Palette.Lit(Palette.PanelHigh, Palette.PanelLow), Line = Paint("#2B2140"), White = Paint("#F2EDFB"), Soft = Paint("#A9A0BC"), Good = Paint("#6EE7B0"), Warn = Paint("#FFC861"), Accent = Paint("#C99BFF"), Bad = Paint("#FF8FA3"), Tint = Paint("#241638");
+        static readonly Brush Picked = Paint("#7A45C4"), PickedPanel = Palette.Lit(Palette.PickedHigh, Palette.PickedLow), Flow = Palette.Across(Palette.Hex("#6D5BFF"), Palette.Hex("#B44CFF"), Palette.Hex("#F06BE0"));
+        /// The light behind the page: strong at the top left, gone further down.
+        readonly GradientStop near = new GradientStop(Palette.Clear(Palette.Deep(Palette.Purple), Glow), 0), far = new GradientStop(Palette.Clear(Palette.Deep(Palette.Purple), 0), 1);
+        internal const byte Glow = 0x30;
         static Brush Paint(string hex) { Brush b = (Brush)new BrushConverter().ConvertFromString(hex); b.Freeze(); return b; }
 
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
@@ -179,6 +186,9 @@ namespace PCOptimizer
             DeletePoints = ids => RestorePoints.Load(engine, ids);
             EmptyMemory = engine.EmptyCache;
             CleanDrivers = engine.CleanDrivers;
+            SetDns = engine.SetDns;
+            UndoDns = engine.UndoDns;
+            OldDns = engine.OldDns;
             this.memory = memory;
             AskPoint = AskRestorePoint;
             AskWithout = AskWithoutPoint;
@@ -193,11 +203,33 @@ namespace PCOptimizer
             Window.Width = Math.Min(Window.Width, SystemParameters.WorkArea.Width);
             Window.Height = Math.Min(Window.Height, SystemParameters.WorkArea.Height);
             Window.SourceInitialized += (s, e) => DarkTitleBar(Window);
+            Find<ScrollViewer>("Scroll").Background = new RadialGradientBrush(new GradientStopCollection { near, far }) { MappingMode = BrushMappingMode.Absolute, Center = new Point(230, -40), GradientOrigin = new Point(230, -40), RadiusX = 820, RadiusY = 460 };
             Find<ScrollViewer>("NavScroll").SizeChanged += (s, e) => FitMenu();
             Find<Button>("Rescan").Click += async (s, e) => { Say(null, null); last = null; await Refresh(); };
             Find<Button>("Language").Click += async (s, e) => { Txt.Italian = !Txt.Italian; Say(null, null); await Refresh(); };
             Find<Button>("Update").Click += async (s, e) => await LookForUpdate();
             Find<TextBox>("Search").TextChanged += (s, e) => Search();
+            Find<Button>("SearchClear").Click += (s, e) => { Find<TextBox>("Search").Text = ""; Find<TextBox>("Search").Focus(); };
+            Motion.On = choices.Motion ?? Motion.Windows();
+            // Not Click: a screen reader switches it without one.
+            RoutedEventHandler moves = (s, e) =>
+            {
+                bool on = Find<ToggleButton>("Motion").IsChecked == true;
+                if (on == Motion.On) return;
+                choices.Motion = Motion.On = on;
+                if (!on) Motion.Rest(Find<ToggleButton>("Motion"));
+                if (memory != null) memory.Save();
+                Labels();
+            };
+            Find<ToggleButton>("Motion").Checked += moves;
+            Find<ToggleButton>("Motion").Unchecked += moves;
+            Window.AddHandler(ToggleButton.CheckedEvent, new RoutedEventHandler((s, e) =>
+            {
+                ToggleButton b = e.OriginalSource as ToggleButton;
+                // Some pages are drawn anew after each tick.
+                if (b != null && !b.IsVisible && b.Tag is string && b.Name != "Motion") b = Tagged(Find<ContentControl>("Page"), (string)b.Tag) as ToggleButton;
+                Motion.Chosen(b);
+            }));
             Window.PreviewKeyDown += (s, e) =>
             {
                 TextBox box = Find<TextBox>("Search");
@@ -212,16 +244,16 @@ namespace PCOptimizer
             Find<Button>("UndoAll").Click += async (s, e) =>
             {
                 List<Tweak> all = scan.Rows.Where(r => r.HasUndo).Select(r => r.Tweak).ToList();
-                if (Question(Txt.T("Put back the original value of every setting this app changed? Settings: ", "Ripristinare il valore originale di tutte le impostazioni modificate dall'app? Impostazioni: ") + all.Count + ".", Txt.T("Undo everything", "Ripristina tutto"), Txt.T("Keep them", "Mantieni"))) await Undo(all);
+                if (Question(Txt.T("Put back the original value of every setting this app changed? Settings: ", "Ripristinare il valore originale di tutte le impostazioni modificate dall'app? Impostazioni: ") + all.Count + "." + (all.Any(t => t.Id == "dns") ? DnsComesBack(Txt.T("This DNS comes back: ", "Torna questo DNS: ")) : ""), Txt.T("Undo everything", "Ripristina tutto"), Txt.T("Keep them", "Mantieni"))) await Undo(all);
             };
             Find<Button>("Licence").Click += (s, e) => { try { OpenPage(LicencePage); } catch (Exception x) { Say(Txt.T("Could not open it: ", "Apertura non riuscita: ") + x.Message, Bad); } };
             Apply.Click += async (s, e) => await ApplySelected();
             // Apps were opened or closed while another window was in front.
-            Window.Activated += async (s, e) => { if (page == "cache" && !busy && DateTime.UtcNow - looked > TimeSpan.FromSeconds(3)) await ReadCache(); else if (page == "ram" && !busy && DateTime.UtcNow - looked > TimeSpan.FromSeconds(3)) await ReadRam(); };
+            Window.Activated += async (s, e) => { if (page == "dns" && !busy) DnsShown(); if (page == "cache" && !busy && DateTime.UtcNow - looked > TimeSpan.FromSeconds(3)) await ReadCache(); else if (page == "ram" && !busy && DateTime.UtcNow - looked > TimeSpan.FromSeconds(3)) await ReadRam(); };
             Window.Closing += (s, e) =>
             {
                 if (busy && !scanning) { e.Cancel = true; Say(Txt.T("Still working. You can close the window as soon as it is done.", "Operazione in corso. Potrai chiudere la finestra appena finisce."), Warn); }
-                else Remember();
+                else { Remember(); Dns.Stop(); }
             };
             RefreshTweak.Confirm = () => (bool)Window.Dispatcher.Invoke(new Func<bool>(AskKeepRefresh));
             Labels();
@@ -253,13 +285,23 @@ namespace PCOptimizer
             update.Content = Labelled("\uE896", Txt.T("Check for updates", "Cerca aggiornamenti"));
             update.Visibility = Updates.Address == "" ? Visibility.Collapsed : Visibility.Visible;
             Find<Button>("Clear").Content = Txt.T("Clear", "Deseleziona");
+            ToggleButton motion = Find<ToggleButton>("Motion");
+            motion.IsChecked = Motion.On;
+            motion.Content = Txt.T("Animations", "Animazioni");
+            motion.Tag = Motion.On ? Txt.T("On", "Attive") : Txt.T("Off", "Spente");
+            AutomationProperties.SetName(motion, Txt.T("Animations in this app", "Animazioni in questa app"));
+            motion.ToolTip = Txt.T("Short movements in this app only. Windows and your games stay as they are.", "Brevi movimenti solo in questa app. Windows e i giochi restano come sono.");
+            Button clear = Find<Button>("SearchClear");
+            clear.ToolTip = Txt.T("Clear the search (Esc)", "Cancella la ricerca (Esc)");
+            AutomationProperties.SetName(clear, Txt.T("Clear the search", "Cancella la ricerca"));
             Find<Button>("UndoAll").Content = Txt.T("Undo everything", "Ripristina tutto");
             Version v = Assembly.GetExecutingAssembly().GetName().Version;
             Button licence = Find<Button>("Licence");
             licence.Content = "\u00A9 2026 marchez-z, GPL";
             licence.ToolTip = Txt.T("Free software under the GNU GPL, version 3 or later, without any warranty. Opens the licence in your browser.", "Software libero con licenza GNU GPL, versione 3 o successiva, senza alcuna garanzia. Apre la licenza nel browser.");
             AutomationProperties.SetName(licence, Txt.T("Copyright 2026 marchez-z, GNU GPL licence", "Copyright 2026 marchez-z, licenza GNU GPL"));
-            Find<TextBlock>("Version").Text = Txt.T("Test version ", "Versione di prova ") + v.Major + "." + v.Minor;
+            Find<TextBlock>("Version").Text = Txt.T("Test ", "Prova ") + v.Major + "." + v.Minor;
+            Find<TextBlock>("Version").ToolTip = Txt.T("Test version ", "Versione di prova ") + v.Major + "." + v.Minor;
             Count();
         }
 
@@ -288,6 +330,7 @@ namespace PCOptimizer
                 Say(Txt.T("Press Scan again to retry.", "Premi Nuova scansione per riprovare."), Bad);
             }
             finally { SetBusy(false); }
+            if (page == "dns" && Find<ContentControl>("Page").Content == pages["dns"]) DnsShown(); // Show does not read while busy
             // The control that had the keyboard was rebuilt or switched off meanwhile.
             RadioButton here;
             if (menu.TryGetValue(page, out here)) here.Focus(); else if (page == "search") Find<TextBox>("Search").Focus();
@@ -296,6 +339,7 @@ namespace PCOptimizer
         void SetBusy(bool on)
         {
             busy = on;
+            if (!on && workBar != null) workBar.IsIndeterminate = false; // or it would go on out of sight
             Find<ContentControl>("Page").IsEnabled = !on;
             foreach (string n in new[] { "Rescan", "Language", "Clear", "Update" }) Find<Button>(n).IsEnabled = !on;
             Find<TextBox>("Search").IsEnabled = !on;
@@ -316,7 +360,7 @@ namespace PCOptimizer
         /// Apply is only for ticked settings. Next to a tool's own button it raises the question which one to press.
         void ShowBar()
         {
-            bool past = page == "history", tool = past || new[] { "check", "ram", "cache", "points", "profiles", "guides" }.Contains(page);
+            bool past = page == "history", tool = past || new[] { "check", "benchmark", "dns", "ram", "cache", "points", "profiles", "guides" }.Contains(page);
             bool bar = !tool || past && Find<Button>("UndoAll").Visibility == Visibility.Visible;
             Apply.Visibility = Find<StackPanel>("Choice").Visibility = tool ? Visibility.Collapsed : Visibility.Visible;
             Find<DockPanel>("ApplyBar").Visibility = bar ? Visibility.Visible : Visibility.Collapsed;
@@ -390,6 +434,7 @@ namespace PCOptimizer
             ShowBar();
             if (plan == null || busy) return;
             foreach (KeyValuePair<Level, RadioButton> c in cards) c.Value.IsChecked = c.Key == level;
+            Shine();
             foreach (Info i in Sections) if (marks.ContainsKey(i.Section)) Mark(i, chosen.Count(t => t.Section == i.Section));
             ShowPlan(chosen);
         }
@@ -451,6 +496,7 @@ namespace PCOptimizer
             if (last != null)
             {
                 page = "result";
+                fresh = true;
                 // What was just undone must not be ticked again, by the level or from before.
                 if (undo) { level = Level.Extra; foreach (Result r in rep.Results) boxes[r.Tweak.Id].IsChecked = false; }
             }
@@ -506,7 +552,9 @@ namespace PCOptimizer
         {
             TextBlock t = Text(text, colour, 12);
             t.TextWrapping = TextWrapping.NoWrap;
-            return new Border { Background = Tint, CornerRadius = new CornerRadius(9), Padding = new Thickness(9, 2, 9, 3), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Child = t };
+            Color own = ((SolidColorBrush)colour).Color;
+            // The plain ones only count or measure something.
+            return new Border { Background = colour == White || colour == Soft ? Tint : Palette.Solid(Palette.Clear(own, 0x20)), CornerRadius = new CornerRadius(9), Padding = new Thickness(9, 2, 9, 3), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Child = t };
         }
 
         static Border Box(UIElement child, Brush edge = null)
@@ -515,6 +563,16 @@ namespace PCOptimizer
         }
 
         static Border Card(UIElement left, UIElement right) { return Box(SideBySide(left, right)); }
+
+        /// A card with a check box: what is ticked stands out as a whole, not only by its small box.
+        static Border Choice(Border card, CheckBox box)
+        {
+            RoutedEventHandler show = (s, e) => { bool on = box.IsChecked == true; card.BorderBrush = on ? Picked : Line; card.Background = on ? PickedPanel : Panel; };
+            box.Checked += show;
+            box.Unchecked += show;
+            show(null, null);
+            return card;
+        }
 
         static Grid SideBySide(UIElement left, UIElement right)
         {
@@ -553,14 +611,26 @@ namespace PCOptimizer
 
         // ----- pages -----
 
+        /// On Home the light has the colour of the chosen level, elsewhere the one of the menu entry.
+        void Shine()
+        {
+            Color c = Palette.Deep(page == "home" ? Palette.Of(level) : Palette.Of(page));
+            Motion.Shift(near, Palette.Clear(c, Glow));
+            Motion.Shift(far, Palette.Clear(c, 0));
+        }
+
         void Show(string key)
         {
             page = key;
+            Shine();
             LeaveSearch();
             ShowBar();
-            Find<ContentControl>("Page").Content = pages[key];
+            ContentControl host = Find<ContentControl>("Page");
+            if (host.Content != pages[key]) { host.Content = pages[key]; Motion.Fade((UIElement)pages[key]); }
+            if (key == "result" && fresh) { fresh = false; Window.UpdateLayout(); Motion.Stamp(stamps); }
             if (key == "ram" && !busy) { Task reading = ReadRam(); }
             if (key == "cache" && !busy) { Task reading = ReadCache(); }
+            if (key == "dns" && !busy) DnsShown();
             menu[key].IsChecked = true;
             menu[key].BringIntoView();
             Find<ScrollViewer>("Scroll").ScrollToTop();
@@ -584,9 +654,12 @@ namespace PCOptimizer
             }
             if (scan.Guides.Count > 0) Guides();
             TextBlock tools = Text(Txt.T("Tools", "Strumenti"), Soft, 12);
-            tools.Margin = new Thickness(13, 14, 0, 6);
+            tools.Margin = new Thickness(13, 7, 0, 3);
             Find<StackPanel>("Nav").Children.Add(tools);
             if (scan.Checks.Count > 0) Checks();
+            // First what looks, then what cleans, then the ways back.
+            Page("benchmark", "\uE9D2", Txt.T("Benchmark", "Benchmark"), BenchmarkPage(), null);
+            Page("dns", "\uE774", Txt.T("DNS", "DNS"), DnsPage(), null);
             Page("ram", "\uEEA0", Txt.T("RAM cleaner", "Pulizia RAM"), RamPage(), null);
             Page("cache", "\uEDA2", Txt.T("Cache cleaner", "Pulizia cache"), CachePage(), null);
             Page("history", "\uE81C", Txt.T("History", "Cronologia"), HistoryPage(), null);
@@ -595,12 +668,18 @@ namespace PCOptimizer
             FitMenu();
         }
 
-        /// Entries move closer together in a low window, so the tools at the end stay in sight as long as possible.
+        /// Everything moves closer together in a low window, so the tools at the end stay in sight as long as possible.
         void FitMenu()
         {
+            // The height of the window decides, not the room in the menu: that changes with what is done here.
+            double high = ((FrameworkElement)Window.Content).ActualHeight;
+            Find<DockPanel>("Side").Margin = high < 760 ? new Thickness(14, 12, 14, 8) : new Thickness(14, 20, 14, 16);
+            StackPanel brand = Find<StackPanel>("Brand");
+            brand.Margin = new Thickness(8, 0, 0, high < 760 ? 12 : 22);
+            brand.Visibility = high < 700 ? Visibility.Collapsed : Visibility.Visible; // the title bar says it too
             if (menu.Count == 0) return;
-            double room = (Find<ScrollViewer>("NavScroll").ActualHeight - 40) / menu.Count;
-            double space = Math.Max(5, Math.Min(9, Math.Floor((room - 21) / 2)));
+            double room = (Find<ScrollViewer>("NavScroll").ActualHeight - 30) / menu.Count;
+            double space = Math.Max(2.5, Math.Min(9, Math.Floor(room - 21) / 2));
             foreach (RadioButton b in menu.Values) b.Padding = new Thickness(10, space, 10, space);
         }
 
@@ -612,17 +691,25 @@ namespace PCOptimizer
             list.Children.Add(Header(Txt.T("Tools", "Strumenti"), Txt.T("Each has its own button and does nothing until you press it.", "Ognuno ha il suo pulsante e non fa nulla finché non lo premi."), null));
             Action<string, Txt, Txt, string> add = (key, title, what, also) =>
             {
-                Button open = new Button { Content = Txt.T("Open", "Apri"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0), Tag = "open:" + key };
-                AutomationProperties.SetName(open, Txt.T("Open: ", "Apri: ") + title);
-                open.Click += (s, e) => { Say(standing, Warn); Show(key); menu[key].Focus(); };
-                group.Add(list, Card(Words(title.ToString(), what.ToString()), open), title, what, new Txt(also, ""));
+                group.Add(list, Card(Words(title.ToString(), what.ToString()), Opens(key, title.ToString(), "open:" + key)), title, what, new Txt(also, ""));
             };
+            add("benchmark", new Txt("Benchmark", "Benchmark"), new Txt("Measures your PC, not the FPS of a game, before and after a change.", "Misura il PC, non gli FPS di un gioco, prima e dopo una modifica."), "speed velocità test performance prestazioni score punteggio compare confronta measure lag stutter scatti slow lento");
+            add("dns", new Txt("DNS", "DNS"), new Txt("Finds the DNS server that answers fastest, and can set it. Sites can start opening sooner; the ping in a match stays the same.", "Trova il server DNS che risponde più in fretta e può impostarlo. I siti possono iniziare ad aprirsi prima; il ping in partita resta uguale."), "internet network rete connection connessione speed velocità fast veloce slow lento lag test cloudflare google quad9 adguard opendns");
             add("ram", new Txt("RAM cleaner", "Pulizia RAM"), new Txt("Closes the apps you do not need before you play.", "Chiude le app che non ti servono prima di giocare."), "memory memoria free libera close chiudi");
             add("cache", new Txt("Cache cleaner", "Pulizia cache"), new Txt("Frees disk space, removes driver leftovers and resets shaders.", "Libera spazio su disco, elimina i resti dei driver e azzera gli shader."), "clean pulisci files file temp ssd stutter scatti");
             add("history", new Txt("History", "Cronologia"), new Txt("What this app changed and when, with a report to copy.", "Cosa ha modificato l'app e quando, con un rapporto da copiare."), "undo ripristina log help aiuto");
             add("points", new Txt("Restore points", "Punti di ripristino"), new Txt("Windows' own way back.", "Il modo di Windows per tornare indietro."), "undo annulla backup system restore configurazione");
             add("profiles", new Txt("Profiles", "Profili"), new Txt("Save your setup or load a friend's.", "Salva la tua configurazione o carica quella di un amico."), "share condividi chris titus export import esporta importa");
             groups.Add(group);
+        }
+
+        /// A button that goes to another page.
+        Button Opens(string key, string title, string tag)
+        {
+            Button open = new Button { Content = Txt.T("Open", "Apri"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0), Tag = tag };
+            AutomationProperties.SetName(open, Txt.T("Open: ", "Apri: ") + title);
+            open.Click += (s, e) => { Say(standing, Warn); Show(key); menu[key].Focus(); };
+            return open;
         }
 
         void Guides()
@@ -649,7 +736,7 @@ namespace PCOptimizer
             foreach (Check c in scan.Checks) group.Add(list, GuideRow(c), c.Title, c.Text);
             group.Page = list;
             groups.Add(group);
-            Border mark = look == 0 ? null : Pill(look.ToString(), Warn);
+            Border mark = look == 0 ? null : Number(look, Warn);
             Page("check", "\uE9D9", title, list, mark);
             if (look > 0) AutomationProperties.SetName(menu["check"], title + ", " + look + Txt.T(" worth a look", " da controllare"));
         }
@@ -658,12 +745,13 @@ namespace PCOptimizer
         {
             DockPanel p = new DockPanel();
             if (mark != null) { DockPanel.SetDock(mark, Dock.Right); p.Children.Add(mark); }
-            TextBlock i = Icon(icon, null, 16);
+            Color own = Palette.Of(key);
+            TextBlock i = Icon(icon, Palette.Solid(own), 16);
             i.Width = 28;
             p.Children.Add(i);
             TextBlock t = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
             p.Children.Add(t);
-            RadioButton b = new RadioButton { Content = p, Style = (Style)Window.FindResource("Nav"), Tag = key };
+            RadioButton b = new RadioButton { Content = p, Style = (Style)Window.FindResource("Nav"), Tag = key, BorderBrush = Palette.Solid(own), Background = Palette.Across(Palette.Clear(Palette.Deep(own), 0x48), Palette.Clear(Palette.Deep(own), 0x14)) };
             AutomationProperties.SetName(b, title);
             b.Click += (s, e) => { Say(standing, Warn); Show(key); };
             // Screen readers choose it without a click.
@@ -673,11 +761,19 @@ namespace PCOptimizer
             pages[key] = content;
         }
 
+        /// Low enough not to make its menu entry higher than the others.
+        static Border Number(int n, Brush colour)
+        {
+            Border b = Pill(n.ToString(), colour);
+            b.Padding = new Thickness(9, 1, 9, 1);
+            return b;
+        }
+
         /// The small mark in the menu: how many are ticked, or a check when nothing is left to do.
         void Mark(Info i, int ticked)
         {
             bool open = scan.ScanOnly != null || scan.Rows.Any(r => r.Tweak.Section == i.Section && CanPick(r));
-            marks[i.Section].Child = ticked > 0 ? Pill(ticked.ToString(), White) : open ? null : (UIElement)Icon("\uE73E", Good, 13);
+            marks[i.Section].Child = ticked > 0 ? Number(ticked, White) : open ? null : (UIElement)Icon("\uE73E", Good, 13);
             AutomationProperties.SetName(menu[i.Section.ToString()], i.Title + (ticked > 0 ? ", " + ticked + Txt.T(" selected", " selezionate") : open ? "" : Txt.T(", nothing to do", ", niente da fare")));
         }
 
@@ -692,7 +788,7 @@ namespace PCOptimizer
             List<Scan.Row> own = scan.Rows.Where(r => r.Tweak.Section != Section.Games && r.Tweak.Section != Section.Startup && r.Blocked == null).ToList();
             StackPanel stat = new StackPanel { Margin = new Thickness(24, 4, 0, 0), Width = 190 };
             stat.Children.Add(Text(own.Count(r => r.On) + Txt.T(" of ", " su ") + own.Count + Txt.T(" already active", " già attive"), White, 14, true));
-            ProgressBar done = new ProgressBar { Maximum = Math.Max(1, own.Count), Value = own.Count(r => r.On), Height = 6, BorderThickness = new Thickness(0), Background = Line, Foreground = Paint("#B44CFF"), Margin = new Thickness(0, 8, 0, 0) };
+            ProgressBar done = new ProgressBar { Maximum = Math.Max(1, own.Count), Value = own.Count(r => r.On), Height = 6, BorderThickness = new Thickness(0), Background = Line, Foreground = Flow, Margin = new Thickness(0, 8, 0, 0) };
             AutomationProperties.SetName(done, Txt.T("Settings already active", "Impostazioni già attive"));
             stat.Children.Add(done);
             p.Children.Add(Header(Txt.T("Choose your level", "Scegli il tuo livello"), Txt.T("Pick one, check the list, press Apply. You can undo everything.", "Scegline uno, controlla la lista, premi Applica. Puoi sempre ripristinare tutto."), stat));
@@ -752,13 +848,15 @@ namespace PCOptimizer
             int n = scan.Rows.Count(r => CanPick(r) && Includes(l, r));
             bool done = AllOn(l);
             string state = l == Level.Extra ? Txt.T("You choose", "Scegli tu") : scan.ScanOnly != null ? Txt.T("Scan only", "Solo scansione") : n == 0 ? (done ? Txt.T("All active", "Tutto attivo") : Txt.T("Nothing left to change", "Niente da modificare")) : n + Txt.T(" to change", " da modificare");
+            Color hue = Palette.Of(l);
+            Brush own = Palette.Solid(hue);
             DockPanel p = new DockPanel();
-            TextBlock s = Text(state, l == Level.Extra || scan.ScanOnly != null ? Soft : n == 0 ? Good : Accent, 13, true);
+            TextBlock s = Text(state, l == Level.Extra || scan.ScanOnly != null ? Soft : n == 0 ? Good : own, 13, true);
             s.Margin = new Thickness(0, 10, 0, 0);
             DockPanel.SetDock(s, Dock.Bottom);
             p.Children.Add(s);
             StackPanel words = new StackPanel();
-            TextBlock i = Icon(icon, Accent, 24);
+            TextBlock i = Icon(icon, own, 24);
             i.HorizontalAlignment = HorizontalAlignment.Left;
             words.Children.Add(i);
             TextBlock name = Text(LevelName(l), Brushes.White, 19, true);
@@ -766,7 +864,12 @@ namespace PCOptimizer
             words.Children.Add(name);
             words.Children.Add(Text(text, Soft, 13));
             p.Children.Add(words);
-            RadioButton b = new RadioButton { Content = p, Style = (Style)Window.FindResource("LevelCard"), Margin = new Thickness(7, 0, 7, 0) };
+            RadioButton b = new RadioButton { Content = p, Style = (Style)Window.FindResource("LevelCard"), Margin = new Thickness(7, 0, 7, 0), BorderBrush = own, Background = Palette.Lit(Palette.Mix(Palette.Deep(hue), Palette.PanelLow, 0.22), Palette.Mix(Palette.Deep(hue), Palette.PanelLow, 0.07)) };
+            // An effect in a template cannot take its colour from the control.
+            b.ApplyTemplate();
+            Border glow = (Border)b.Template.FindName("glow", b);
+            glow.Background = Palette.Solid(Palette.Mix(hue, Palette.Ground, 0.7));
+            glow.Effect = new DropShadowEffect { Color = hue, BlurRadius = 30, ShadowDepth = 0, Opacity = 0.55 };
             AutomationProperties.SetName(b, LevelName(l) + ". " + text + " " + state);
             Action choose = () => { if (l == Level.Extra) { level = l; Count(); } else PickLevel(l); };
             b.Click += (o, e) => choose();
@@ -779,6 +882,13 @@ namespace PCOptimizer
         void ShowPlan(List<Tweak> chosen)
         {
             plan.Children.Clear();
+            if (BenchWaits())
+            {
+                Border again = Card(Words(Txt.T("Did it help?", "È servito?"), Txt.T("You measured this PC before the restart. Measure it again to see what changed.", "Hai misurato questo PC prima del riavvio. Misuralo di nuovo per vedere cosa è cambiato.")),
+                    Opens("benchmark", Txt.T("Benchmark", "Benchmark"), "to-benchmark"));
+                again.Margin = new Thickness(0, 20, 0, 0);
+                plan.Children.Add(again);
+            }
             plan.Children.Add(Subtitle(chosen.Count == 0 ? Txt.T("What will change", "Cosa cambierà") : Txt.T("What will change (", "Cosa cambierà (") + chosen.Count + ")"));
             StackPanel p = new StackPanel();
             foreach (Info i in Sections)
@@ -786,7 +896,7 @@ namespace PCOptimizer
                 List<Tweak> here = chosen.Where(t => t.Section == i.Section).ToList();
                 if (here.Count == 0) continue;
                 DockPanel line = new DockPanel { Margin = new Thickness(0, 5, 0, 5) };
-                TextBlock icon = Icon(i.Icon, Accent, 16);
+                TextBlock icon = Icon(i.Icon, Palette.Solid(Palette.Of(i.Section.ToString())), 16);
                 icon.VerticalAlignment = VerticalAlignment.Top;
                 icon.Margin = new Thickness(0, 2, 12, 0);
                 line.Children.Add(icon);
@@ -810,6 +920,8 @@ namespace PCOptimizer
                     : chosen.Any(t => t.Warns) ? Txt.T("Windows may ask for administrator permission.", "Windows potrebbe chiedere il permesso di amministratore.")
                     : Txt.T("Windows will ask for administrator permission only if you want a restore point.", "Windows chiederà il permesso di amministratore solo se vuoi un punto di ripristino."));
                 if (restart > 0) notes.Add(restart == 1 ? Txt.T("1 of these starts working after a restart.", "1 di queste funziona solo dopo un riavvio.") : restart + Txt.T(" of these start working after a restart.", " di queste funzionano solo dopo un riavvio."));
+                // Whoever applies first can no longer measure how it was before.
+                if (!Benchmark.Usable(choices.BenchBefore) && !scan.Rows.Any(r => r.HasUndo)) notes.Add(Txt.T("To see whether it helps, measure first: Tools > Benchmark.", "Per vedere se serve, prima misura: Strumenti > Benchmark."));
                 if (notes.Count > 0)
                 {
                     TextBlock n = Text(string.Join(" ", notes), Soft, 13);
@@ -835,6 +947,8 @@ namespace PCOptimizer
             list.Children.Add(Header(i.Title.ToString(), i.Note.ToString(), all));
             Group group = new Group { Page = list, All = all };
             foreach (Scan.Row r in rows) group.Add(list, TweakRow(r), r.Tweak.Title, r.Tweak.Why, i.Title);
+            if (i.Section == Section.Network)
+                list.Children.Add(group.Link = Card(Words("DNS", Txt.T("Which server finds the address of a site. A faster one can make sites start opening sooner; it does not lower the ping in a match.", "Quale server trova l'indirizzo di un sito. Con uno più veloce i siti possono iniziare ad aprirsi prima; il ping in partita non si abbassa.")), Opens("dns", "DNS", "to-dns")));
             groups.Add(group);
             return list;
         }
@@ -842,6 +956,7 @@ namespace PCOptimizer
         /// What the last press of a button did, line by line, as read back from Windows.
         UIElement ResultPage(RunReport rep, bool undo)
         {
+            stamps.Clear();
             int ok = rep.Count(Outcome.Done), all = rep.Results.Count;
             StackPanel p = new StackPanel();
             string head = undo ? Txt.T("back to the original", all == 1 ? "tornata all'originale" : "tornate all'originale") : Txt.T("active", all == 1 ? "attiva" : "attive");
@@ -865,11 +980,15 @@ namespace PCOptimizer
                 box.BorderBrush = Warn;
                 p.Children.Add(box);
             }
+            if (!undo && ok > 0 && Benchmark.Usable(choices.BenchBefore))
+                p.Children.Add(Card(Words(Txt.T("Did it help?", "È servito?"), rep.NeedsRestart ? Txt.T("You measured this PC before. After the restart, measure it again to see what changed.", "Hai già misurato questo PC. Dopo il riavvio misuralo di nuovo per vedere cosa è cambiato.")
+                    : Txt.T("You measured this PC before. Measure it again to see what changed.", "Hai già misurato questo PC. Misuralo di nuovo per vedere cosa è cambiato.")), Opens("benchmark", Txt.T("Benchmark", "Benchmark"), "to-benchmark")));
             foreach (Result r in rep.Results)
             {
                 bool good = r.Outcome == Outcome.Done;
                 DockPanel line = new DockPanel();
                 TextBlock mark = Icon(good ? "\uE73E" : "\uE783", good ? Good : Bad, 18);
+                stamps.Add(mark);
                 mark.Margin = new Thickness(0, 0, 14, 0);
                 AutomationProperties.SetName(mark, good ? Txt.T("Done", "Riuscita") : Txt.T("Not done", "Non riuscita"));
                 line.Children.Add(mark);
@@ -904,7 +1023,7 @@ namespace PCOptimizer
             if (r.On && state != null && state.StartsWith(Txt.T("Already ", "Già "))) state = null;
             if (!string.IsNullOrEmpty(state))
             {
-                TextBlock s = Text(state, r.Blocked != null && !only ? Warn : Paint("#8F84A6"), 12.5);
+                TextBlock s = Text(state, r.Blocked != null && !only ? Warn : Paint("#9C92B4"), 12.5);
                 s.Margin = new Thickness(0, 3, 0, 0);
                 if (state != raw) s.ToolTip = raw;
                 if (t.Section == Section.Startup || t.Section == Section.Games) { s.TextWrapping = TextWrapping.NoWrap; s.TextTrimming = TextTrimming.CharacterEllipsis; s.ToolTip = state; }
@@ -920,7 +1039,7 @@ namespace PCOptimizer
             StackPanel side = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0) };
             bool starts = t.Section == Section.Startup;
             string badge = starts && r.On ? (r.HasUndo ? Txt.T("Turned off by this app", "Disattivata dall'app") : Txt.T("Already off", "Già disattivata")) : starts && r.HasUndo ? Txt.T("Starts again", "Si avvia di nuovo") : r.HasUndo ? (r.On ? Txt.T("Active, set by this app", "Attivo, impostato dall'app") : Txt.T("No longer active", "Non più attivo")) : r.On ? Txt.T("Active", "Attivo") : only ? Txt.T("Only shown", "Solo mostrata") : r.Blocked != null ? Txt.T("Skip", "Da saltare") : t.Section == Section.Startup || t.Section == Section.Games ? "" : t.Level == Level.Extra ? Txt.T("Extra", "Extra") : LevelName(t.Level);
-            if (badge != "") side.Children.Add(Pill(badge, r.On ? Good : r.HasUndo || r.Blocked != null && !only ? Warn : Accent));
+            if (badge != "") side.Children.Add(Pill(badge, r.On ? Good : r.HasUndo || r.Blocked != null && !only ? Warn : only ? Accent : Palette.Solid(Palette.Of(t.Level))));
             List<string> needs = new List<string>();
             if (t.Admin) needs.Add(Txt.T("Needs administrator", "Serve amministratore"));
             if (t.Restart) needs.Add(Txt.T("Needs a restart", "Richiede riavvio"));
@@ -936,10 +1055,10 @@ namespace PCOptimizer
             {
                 Button u = new Button { Content = Txt.T("Undo", "Ripristina"), Padding = new Thickness(12, 4, 12, 4), Margin = new Thickness(0, 8, 0, 0), HorizontalAlignment = HorizontalAlignment.Right };
                 AutomationProperties.SetName(u, Txt.T("Undo: ", "Ripristina: ") + t.Title);
-                u.Click += async (s, e) => await Undo(new List<Tweak> { t });
+                u.Click += async (s, e) => { if (t.Id == "dns") await PutDnsBack(); else await Undo(new List<Tweak> { t }); };
                 side.Children.Add(u);
             }
-            return CardWithMore(box, side, t.Id, t.Title, 36);
+            return Choice(CardWithMore(box, side, t.Id, t.Title, 36), box);
         }
 
         // ----- more -----
@@ -970,6 +1089,7 @@ namespace PCOptimizer
                 if (panel == null) all.Children.Add(panel = DetailsPanel(id, d, indent));
                 else panel.Visibility = panel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
                 label(panel.Visibility == Visibility.Visible);
+                if (panel.Visibility == Visibility.Visible) Motion.Reveal(panel);
             };
             left.Children.Add(more);
             return Box(all);
@@ -1020,7 +1140,7 @@ namespace PCOptimizer
             h.TextAlignment = TextAlignment.Center;
             h.Margin = new Thickness(0, 18, 0, 20);
             p.Children.Add(h);
-            workBar = new ProgressBar { Height = 6, BorderThickness = new Thickness(0), Background = Line, Foreground = Paint("#B44CFF"), IsIndeterminate = true };
+            workBar = new ProgressBar { Height = 6, BorderThickness = new Thickness(0), Background = Line, Foreground = Flow, IsIndeterminate = Motion.On };
             AutomationProperties.SetName(workBar, title);
             p.Children.Add(workBar);
             workText = Text(text, Soft, 14);
@@ -1037,9 +1157,10 @@ namespace PCOptimizer
             if (!busy) return;
             workBar.IsIndeterminate = false;
             workBar.Maximum = Math.Max(1, total);
-            workBar.Value = done;
+            Motion.Glide(workBar, done);
             workText.Text = done < total ? (done + 1) + Txt.T(" of ", " di ") + total + ": " + text : text;
-            Announce(workText);
+            // A long run changes this every second: a screen reader hears only some of it.
+            if (total <= 20 || done % 10 == 0 || done >= total) Announce(workText);
         }
 
         // ----- search -----
@@ -1053,6 +1174,7 @@ namespace PCOptimizer
             foreach (Group g in groups)
             {
                 if (g.All != null) g.All.Visibility = Visibility.Visible;
+                if (g.Link != null) g.Link.Visibility = Visibility.Visible;
                 ((FrameworkElement)g.Page).Margin = new Thickness();
                 foreach (KeyValuePair<UIElement, string> r in g.Rows) r.Key.Visibility = Visibility.Visible;
             }
@@ -1063,10 +1185,12 @@ namespace PCOptimizer
         {
             string text = Find<TextBox>("Search").Text;
             Find<StackPanel>("SearchHint").Visibility = text == "" ? Visibility.Visible : Visibility.Collapsed;
+            Find<Button>("SearchClear").Visibility = text == "" ? Visibility.Collapsed : Visibility.Visible;
             string[] words = text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (scan == null || busy && page != "search") return;
             if (words.Length == 0) { if (found != null || page == "search") Show("home"); return; }
             page = "search";
+            Shine();
             ShowBar();
             foreach (RadioButton b in menu.Values) b.IsChecked = false;
             ContentControl host = Find<ContentControl>("Page");
@@ -1085,6 +1209,7 @@ namespace PCOptimizer
                 }
                 // It would also tick the rows the search is hiding.
                 if (g.All != null) g.All.Visibility = Visibility.Collapsed;
+                if (g.Link != null) g.Link.Visibility = Visibility.Collapsed; // the tools are found by themselves
                 hits += here;
                 if (here > 0) found.Children.Add(g.Page);
                 ((FrameworkElement)g.Page).Margin = new Thickness(0, 0, 0, 24);
@@ -1096,7 +1221,7 @@ namespace PCOptimizer
 
         // ----- tools -----
 
-        static string Gb(long bytes) { return (bytes / 1073741824.0).ToString("0.0", CultureInfo.GetCultureInfo(Txt.Italian ? "it-IT" : "en-US")) + " GB"; }
+        static string Gb(long bytes) { return (bytes / 1073741824.0).ToString("0.0", Culture) + " GB"; }
         static string Size(long bytes) { return bytes >= 1 << 30 ? Gb(bytes) : bytes == 0 ? "0 MB" : Math.Max(1, bytes >> 20) + " MB"; }
 
         bool RamTicked(Ram.App a) { return Ram.Wanted(a, choices.RamClose ?? new List<string>(), choices.RamKeep ?? new List<string>()); }
@@ -1118,10 +1243,15 @@ namespace PCOptimizer
             try { ram = await Task.Run(LookAtRam); ramError = null; }
             catch (Exception e) { ram = null; ramError = e.Message; }
             finally { looking = false; looked = DateTime.UtcNow; }
+            await Released();
             if (!busy) DrawRam();
         }
 
         void DrawRam() { Redraw("ram", RamPage); }
+
+        /// Waits for the end of a click, for example the one that brought the window to the front: a new page would swallow it.
+        async Task Released() { while (Pressing()) await Task.Delay(30); }
+        public Func<bool> Pressing = () => Mouse.LeftButton == MouseButtonState.Pressed;
 
         /// Replaces a page that may be on the screen right now.
         void Redraw(string key, Func<UIElement> make)
@@ -1169,7 +1299,7 @@ namespace PCOptimizer
             top.Children.Add(Text(enough == 2 ? Txt.T("There is plenty. Cleaning will hardly change your FPS.", "Ce n'è in abbondanza. La pulizia cambierà poco o nulla negli FPS.")
                 : enough == 1 ? Txt.T("Enough for most games. Cleaning can help the biggest ones.", "Basta per la maggior parte dei giochi. La pulizia può aiutare quelli più pesanti.")
                 : Txt.T("Nearly full. Games may stutter: cleaning can help.", "Quasi piena. I giochi possono andare a scatti: la pulizia può aiutare."), enough == 2 ? Good : enough == 1 ? Soft : Warn, 14));
-            ProgressBar used = new ProgressBar { Maximum = Math.Max(1, ram.Total), Value = ram.Total - ram.Free, Height = 6, BorderThickness = new Thickness(0), Background = Line, Foreground = enough == 0 ? Warn : Paint("#B44CFF"), Margin = new Thickness(0, 12, 0, 16) };
+            ProgressBar used = new ProgressBar { Maximum = Math.Max(1, ram.Total), Value = ram.Total - ram.Free, Height = 6, BorderThickness = new Thickness(0), Background = Line, Foreground = enough == 0 ? Warn : Flow, Margin = new Thickness(0, 12, 0, 16) };
             AutomationProperties.SetName(used, Txt.T("Memory in use", "Memoria in uso"));
             top.Children.Add(used);
             Button clean = new Button { Content = Txt.T("Clean RAM", "Pulisci RAM"), Style = (Style)Window.FindResource("Primary"), HorizontalAlignment = HorizontalAlignment.Left, Tag = "clean", IsEnabled = chosen.Count > 0 && scan.ScanOnly == null };
@@ -1214,7 +1344,7 @@ namespace PCOptimizer
             RoutedEventHandler changed = (s, e) => { RamChoose(a, tick.IsChecked == true); DrawRam(); };
             tick.Checked += changed;
             tick.Unchecked += changed;
-            return Card(tick, Pill(Size(a.Bytes), a.Bytes >= 500 << 20 ? White : Soft));
+            return Choice(Card(tick, Pill(Size(a.Bytes), a.Bytes >= 500 << 20 ? White : Soft)), tick);
         }
 
         UIElement CleanedCard()
@@ -1274,6 +1404,7 @@ namespace PCOptimizer
             try { drivers = await Task.Run(LookAtDrivers); } catch (Exception) { drivers = null; }
             measuring = false;
             looked = DateTime.UtcNow;
+            await Released();
             if (!busy) Redraw("cache", CachePage);
         }
 
@@ -1349,7 +1480,7 @@ namespace PCOptimizer
             };
             tick.Checked += changed;
             tick.Unchecked += changed;
-            return Card(tick, Pill(Size(i.Bytes), i.Bytes >= 500 << 20 ? White : Soft));
+            return Choice(Card(tick, Pill(Size(i.Bytes), i.Bytes >= 500 << 20 ? White : Soft)), tick);
         }
 
         void DriverPart(StackPanel p)
@@ -1384,7 +1515,7 @@ namespace PCOptimizer
             RoutedEventHandler h = (s, e) => { changed(tick.IsChecked == true); Redraw("cache", CachePage); };
             tick.Checked += h;
             tick.Unchecked += h;
-            return Card(tick, Pill(Size(bytes), bytes >= 500 << 20 ? White : Soft));
+            return Choice(Card(tick, Pill(Size(bytes), bytes >= 500 << 20 ? White : Soft)), tick);
         }
 
         async Task SweepDrivers(bool files, bool old)
@@ -1495,9 +1626,11 @@ namespace PCOptimizer
             StackPanel p = new StackPanel();
             Button copy = new Button { Content = Labelled("\uE8C8", Txt.T("Copy report", "Copia rapporto")), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20, 0, 0, 0), Tag = "copy" };
             AutomationProperties.SetName(copy, Txt.T("Copy report", "Copia rapporto"));
-            copy.Click += (s, e) =>
+            copy.Click += async (s, e) =>
             {
-                try { Copy(Report.Of(scan, all)); Say(Txt.T("Report copied. Paste it into a chat to get help. It leaves out your name, games and startup apps.", "Rapporto copiato. Incollalo in una chat per farti aiutare. Non contiene il tuo nome, i giochi e le app di avvio."), Good); }
+                string dns = null;
+                if (engine.Journal.Has("dns")) try { dns = (await Task.Run(LookAtDns)).Provider ?? ""; } catch (Exception) { dns = ""; }
+                try { Copy(Report.Of(scan, all, choices, dns)); Say(Txt.T("Report copied. Paste it into a chat to get help. It leaves out your name, network addresses, games and startup apps.", "Rapporto copiato. Incollalo in una chat per farti aiutare. Non contiene il tuo nome, gli indirizzi di rete, i giochi e le app di avvio."), Good); }
                 catch (Exception x) { Say(Txt.T("Could not copy: ", "Copia non riuscita: ") + x.Message, Bad); }
             };
             p.Children.Add(Header(Txt.T("History", "Cronologia"), Txt.T("The last 30 times this app applied or undid something.", "Le ultime 30 volte in cui l'app ha applicato o ripristinato qualcosa."), copy));
@@ -1512,15 +1645,18 @@ namespace PCOptimizer
                 top.Children.Add(when);
                 top.Children.Add(Text(e.Action == "undo" ? Txt.T("Undone", "Ripristinato") : Txt.T("Applied", "Applicato"), White, 15, true));
                 w.Children.Add(top);
-                if (e.Note != "") w.Children.Add(Text(History.NoteText(e.Note), e.Note == "restore-made" ? Good : Warn, 13));
+                if (e.Note != "") w.Children.Add(Text(History.NoteText(e.Note), e.Note == "restore-made" ? Good : e.Note == "restore-skipped" || e.Note == "restore-recent" ? Soft : Warn, 13)); // the user's own choice is no warning
                 foreach (History.Item i in e.Items)
                 {
                     string title;
                     // A game or app that is gone still has a readable name at the end of its id.
                     if (!titles.TryGetValue(i.Id, out title)) title = i.Id.Substring(i.Id.LastIndexOfAny(new[] { '|', '\\' }) + 1);
                     bool good = i.Outcome == "Done";
-                    TextBlock line = Text((good ? "\u2713  " : "\u2717  ") + title, good ? White : Bad, 13.5);
-                    line.Margin = new Thickness(0, 5, 0, 0);
+                    TextBlock mark = Text(good ? "\u2713" : "\u2717", good ? Good : Bad, 13.5);
+                    mark.Width = 18;
+                    DockPanel line = new DockPanel { Margin = new Thickness(0, 5, 0, 0) };
+                    line.Children.Add(mark);
+                    line.Children.Add(Text(title, good ? White : Bad, 13.5));
                     w.Children.Add(line);
                     string detail = good ? i.Proof : i.Outcome == "Declined" && i.Error == "" ? Txt.T("Put back, because it was not confirmed.", "Ripristinata, perché non confermata.") : i.Error;
                     if (detail == "") continue;
@@ -1582,7 +1718,7 @@ namespace PCOptimizer
                 tick.Checked += (s, e) => count();
                 tick.Unchecked += (s, e) => count();
                 ticks[tick] = r;
-                p.Children.Add(Card(tick, r.Ours ? (UIElement)Pill(Txt.T("Made by this app", "Creato dall'app"), Good) : new StackPanel()));
+                p.Children.Add(Choice(Card(tick, r.Ours ? (UIElement)Pill(Txt.T("Made by this app", "Creato dall'app"), Good) : new StackPanel()), tick));
             }
             count();
             return p;

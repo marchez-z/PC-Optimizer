@@ -16,7 +16,7 @@ using System.Windows;
 [assembly: AssemblyCopyright("Copyright © 2026 marchez-z. GNU GPL version 3 or later.")]
 // Without this, .NET behaves like its oldest 4.x version: wrong sizes on a second monitor with another scaling, and no modern https.
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
-[assembly: AssemblyVersion("0.22.0.0")]
+[assembly: AssemblyVersion("0.23.0.0")]
 // With SystemLibrariesOnly below: a library dropped next to the app (Downloads!) must never be loaded in place of a Windows one.
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 

@@ -372,6 +372,9 @@ namespace PCOptimizer
         /// Managed from afar by a company or school, without being a member of its domain.
         public static bool RemotelyManaged() { bool yes; return IsDeviceRegisteredWithManagement(out yes, 0, IntPtr.Zero) == 0 && yes; }
 
+        /// Unplugged right now.
+        public static bool OnBattery() { SYSTEM_POWER_STATUS s; return GetSystemPowerStatus(out s) && s.ACLineStatus == 0; }
+
         public static bool HasBattery()
         {
             SYSTEM_POWER_STATUS s;

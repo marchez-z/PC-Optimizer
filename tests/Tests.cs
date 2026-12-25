@@ -17,14 +17,35 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using PCOptimizer;
 
-static class Tests
+static partial class Tests
 {
     static string Scratch;
     static int failed, passed;
     static string dir;
 
     static void Check(bool ok, string what) { if (ok) passed++; else failed++; Console.WriteLine((ok ? "ok    " : "FAIL  ") + what); }
-    static Journal NewJournal() { return new Journal(Path.Combine(dir, Guid.NewGuid().ToString("N"))); }
+    /// Each in a folder of its own, because the history file lies next to it: no test reads what another one wrote.
+    static Journal NewJournal(string folder = null) { return new Journal(Path.Combine(dir, folder ?? Guid.NewGuid().ToString("N").Substring(0, 8), Guid.NewGuid().ToString("N").Substring(0, 8))); }
+
+    /// The first real thing that a test reached. The end of every part checks that there was none, also when the app caught the error.
+    static string reached;
+    static T Real<T>(string what) { reached = reached ?? what; throw new InvalidOperationException("a test reached " + what); }
+
+    /// An engine that asks nobody for permission. A test that needs the administrator part puts its own there.
+    static Engine NewEngine(string folder = null) { return new Engine(NewJournal(folder)) { Elevate = j => Real<int>("the administrator prompt"), MakeDns = () => Real<DnsTweak>("the real DNS setter") }; }
+
+    /// Whatever a test forgets to replace fails: it does not go online, measure this PC or ask for an administrator.
+    static void NothingReal(string folder)
+    {
+        Dns.Ask = (server, question, ms) => Real<byte[]>("a DNS server");
+        Updates.Download = address => Real<string>("the internet");
+        foreach (Benchmark.Measure m in Benchmark.All) m.Run = t => Real<double>("the real measurement");
+        // Next to a file of this name the app refuses to ask for an administrator, whichever engine it is. Moved there whole, because other parts are starting too.
+        string guard = System.Reflection.Assembly.GetExecutingAssembly().Location + ".config", made = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
+        if (File.Exists(guard)) return;
+        File.WriteAllText(made, "<configuration />");
+        try { File.Move(made, guard); } catch (IOException) { File.Delete(made); }
+    }
 
     static RegTweak Reg(string id, string name, int target, bool admin)
     {
@@ -44,7 +65,7 @@ static class Tests
 
     static void EngineTests()
     {
-        Engine e = new Engine(NewJournal());
+        Engine e = NewEngine("one-history");
         e.Elevate = j => { throw new Exception("must not elevate"); };
         RegTweak a = Reg("a", "A", 1, false), b = Reg("b", "B", 0, false);
         Put("B", 7, RegistryValueKind.DWord);
@@ -71,13 +92,13 @@ static class Tests
 
         // Cancelled administrator prompt: nothing changes, nothing to undo.
         RegTweak adm = Reg("adm", "ADM", 1, true);
-        e = new Engine(NewJournal()) { Elevate = j => Engine.Cancelled };
+        e = new Engine(NewJournal("one-history")) { Elevate = j => Engine.Cancelled };
         r = e.Apply(new List<Tweak> { a, adm }, true);
         Check(r.Cancelled && Get("A") == null && Get("ADM") == null && !e.Journal.Has("a") && !e.Journal.Has("adm"), "declined administrator prompt changes nothing");
 
         // The elevated side, run in-process against the same scratch tweak.
         List<Tweak> known = new List<Tweak> { a, adm };
-        e = new Engine(NewJournal());
+        e = NewEngine("one-history");
         e.Elevate = j => Engine.Execute(j, known);
         r = e.Apply(new List<Tweak> { a, adm }, false);
         Check(r.Count(Outcome.Done) == 2 && r.NeedsRestart && (int)Get("ADM") == 1, "administrator and normal tweaks apply together");
@@ -106,7 +127,7 @@ static class Tests
         Check(Get("T") == null && Get("A") == null, "half-applied tweak undone");
 
         RegTweak denied = new DeniedTweak { Id = "denied", Admin = true, Title = new Txt("denied", "denied"), Values = { new RegValue { Hive = RegistryHive.CurrentUser, Path = Scratch, Name = "DEN", Target = 1 } } };
-        Engine e2 = new Engine(NewJournal());
+        Engine e2 = NewEngine("one-history");
         e2.Elevate = j => Engine.Execute(j, new List<Tweak> { denied });
         r = e2.Apply(new List<Tweak> { denied }, false);
         Check(r.Results[0].Outcome == Outcome.Failed && r.Results[0].Error.Contains("Windows error: 5 (access denied)"), "an administrator failure reports the Windows error");
@@ -121,7 +142,7 @@ static class Tests
 
         // A step that fails on a value that never changed must not make undo fail for ever.
         Tweak grumpy = new GrumpyTweak { Id = "grumpy", Title = new Txt("g", "g"), Values = { new RegValue { Hive = RegistryHive.CurrentUser, Path = Scratch, Name = "GRUMPY", Target = 1 } } };
-        Engine e3 = new Engine(NewJournal());
+        Engine e3 = NewEngine();
         e3.Apply(new List<Tweak> { grumpy }, false);
         r = e3.Undo(new List<Tweak> { grumpy });
         Check(r.Count(Outcome.Done) == 1 && Get("GRUMPY") == null && !e3.Journal.Has("grumpy"), "undo counts as done when Windows holds the original values");
@@ -158,8 +179,47 @@ static class Tests
         a.Level = Level.Ultra; a.Now.Language = "it"; a.Save();
         Settings b = new Settings(file);
         Check(b.Level == Level.Ultra && b.Now.Language == "it", "settings: remembered");
+        Check(Directory.GetFiles(Path.GetDirectoryName(file)).Single() == file, "settings: no second file stays behind");
+        // A power cut while saving leaves half a file next to the good one.
+        File.WriteAllText(file + ".new", "{\"Lang");
+        Check(new Settings(file).Level == Level.Ultra, "settings: half a file from a power cut does not matter");
+        b.Level = Level.Advanced;
+        Check(b.Save() && new Settings(file).Level == Level.Advanced && !File.Exists(file + ".new"), "settings: and the next save clears it away");
         File.WriteAllText(file, "{broken");
         Check(new Settings(file).Level == Level.Basic, "settings: a damaged file starts fresh");
+
+        // Neither an old file, nor a newer one, nor damaged measurements may cost the other choices.
+        Func<string, Settings.Data> with = more => { File.WriteAllText(file, "{\"Language\":\"it\",\"Level\":\"Ultra\",\"Ticked\":[\"one\"],\"RamKeep\":[\"x\"]" + more + "}"); return new Settings(file).Now; };
+        Func<Settings.Data, bool> kept = d => d.Language == "it" && d.Level == "Ultra" && d.Ticked.Single() == "one" && d.RamKeep.Single() == "x";
+        Settings.Data old = with("");
+        Check(kept(old) && old.BenchBefore == null && old.BenchAfter == null, "settings: a file from before the benchmark is read");
+        const string good = "{\"When\":638000000000000000,\"Pc\":\"16\",\"Values\":{\"cpu-one\":[100,101,102,103,104]}}";
+        Settings.Data fine = with(",\"BenchBefore\":" + good + ",\"Tomorrow\":{\"a\":[1,{}]}");
+        Check(kept(fine) && fine.BenchBefore.Values["cpu-one"].Count == 5, "settings: measurements are kept, and what only a newer version knows is left out");
+        string[] damaged = { "5", "\"x\"", "[]", "[1,2]", "{}", "true", "{\"When\":\"soon\"}", "{\"When\":1,\"Values\":7}", "{\"When\":1,\"Values\":{\"cpu-one\":\"x\"}}", "{\"When\":1,\"Values\":{\"cpu-one\":[1,null,{}]}}", "{\"When\":-1,\"Values\":{\"cpu-one\":[1]}}",
+            "{\"When\":99999999999999999999,\"Values\":{\"cpu-one\":[1]}}", "{\"When\":1,\"Values\":{\"cpu-one\":[NaN,1,2]}}", "{\"When\":1,\"Values\":{\"cpu-one\":[Infinity]}}", "{\"When\":1,\"Values\":{\"cpu-one\":[1e300]}}", "{\"When\":1,\"Values\":{\"cpu-one\":[-5]}}", "{\"When\":1,\"Values\":{\"nobody-knows\":[5]}}" };
+        List<string> lost = damaged.Where(x => { Settings.Data d = with(",\"BenchBefore\":" + good + ",\"BenchAfter\":" + x); return !kept(d) || d.BenchBefore == null || d.BenchAfter != null; }).ToList();
+        Check(lost.Count == 0, "settings: a damaged measurement is dropped alone: " + string.Join("  ", lost));
+        Settings.Data huge = with(",\"BenchAfter\":{\"When\":1,\"Pc\":\"" + new string('p', 5000) + "\",\"Values\":{\"memory\":[5,5,5,5,5],\"cpu-one\":[" + string.Join(",", Enumerable.Repeat("123456", 400000)) + "]}}");
+        Check(kept(huge) && huge.BenchAfter.Values.Count == 1 && huge.BenchAfter.Values["memory"].Count == 5 && huge.BenchAfter.Pc == null, "settings: a huge list is left out and costs nothing else");
+        Settings.Data types = with(",\"Closed\":\"x\",\"ClosedAt\":[],\"CacheKeep\":{\"a\":1}");
+        Check(kept(types) && types.Closed == null && types.ClosedAt == 0, "settings: the same for every other value");
+
+        Func<Benchmark.Result, Benchmark.Result, string, string> report = (x, y, dns) => Report.Of(new Scan(), new List<History.Entry>(), new Settings.Data { BenchBefore = x, BenchAfter = y }, dns);
+        Func<long, string, double, Benchmark.Result> result = (when, id, value) => new Benchmark.Result { When = 638000000000000000 + when, Values = { { id, Enumerable.Repeat(value, 5).ToList() }, { "memory", new List<double> { 80, 80, 80, 80, 80 } } } };
+        string compared = report(result(0, "cpu-one", 100), result(1, "cpu-one", 150), null);
+        Check(compared.Contains("  cpu-one: 100 -> 150 M/s, better") && compared.Contains("  memory: 80.0 -> 80.0 ns, no clear difference") && report(result(0, "cpu-one", 100), result(1, "cpu-one", 50), null).Contains(", worse"), "report: both measurements and what they mean");
+        Benchmark.Result other = result(1, "cpu-one", 150); other.Pc = "8 cores";
+        string apart = report(result(0, "cpu-one", 100), other, null);
+        Check(apart.Contains("cannot be compared") && apart.Contains("100 -> 150 M/s") && !apart.Contains("better"), "report: no verdict when the PC itself is another one");
+        string single = report(result(0, "cpu-one", 100), null, null);
+        Check(single.Contains("not measured again yet") && single.Contains("  cpu-one: 100 M/s") && !single.Contains("->") && !report(result(5, "cpu-one", 100), result(1, "cpu-one", 150), null).Contains("->"), "report: one measurement, or a second one that is older, compares nothing");
+        Check(!report(null, result(1, "cpu-one", 1), null).Contains("benchmark") && !report(new Benchmark.Result { When = 5, Values = null }, null, null).Contains("benchmark") && report(result(0, "cpu-one", 100), new Benchmark.Result { When = long.MaxValue }, null).Contains("not measured again"), "report: damaged measurements are left out");
+        Check(compared.Contains("dns: not changed by this app") && report(null, null, "quad9").Contains("dns: changed by this app, now Quad9") && report(null, null, "").Contains("now another one") && report(null, null, "10.1.2.3").Contains("now another one") && !report(null, null, "10.1.2.3").Contains("10.1"), "report: who runs the DNS, never an address");
+        History.Entry changed = new History.Entry { Action = "apply", Note = "error: 192.168.1.7 and fe80::1:2%5 on {01234567-89AB-CDEF-0123-456789ABCDEF} at 12.5 ms", Items = { new History.Item { Outcome = "Done", Id = "dns", Proof = "Home Net: 192.168.1.1 → 9.9.9.9", Error = "10.0.0.138" } } };
+        Tweak row = Reg("dns", "Dns", 1, true);
+        string safe = Report.Of(new Scan { Rows = { new Scan.Row { Tweak = row, Current = "Home Net, 192.168.1.1", HasUndo = true } } }, new List<History.Entry> { changed });
+        Check(new[] { "192.168", "10.0.0", "fe80", "9.9.9.9", "456789", "Home Net" }.All(x => !safe.Contains(x)) && safe.Contains("  Done dns") && safe.Contains("*** and *** on *** at 12.5 ms"), "report: no address or network name, wherever it stands: " + safe);
 
         string p = Path.Combine(dir, "p.pcoprofile");
         Profile.Save(p, new List<string> { "one", "two" });
@@ -249,7 +309,7 @@ static class Tests
         Put("LONG", new string('x', 300), RegistryValueKind.String);
         RegTweak l = Reg("long", "LONG", 1, false);
         l.Values[0].Kind = RegistryValueKind.String; l.Values[0].Target = "1";
-        e = new Engine(NewJournal());
+        e = NewEngine();
         Check(e.Apply(new List<Tweak> { l }, false).Count(Outcome.Failed) == 1 && ((string)Get("LONG")).Length == 300 && !e.Journal.Has("long"), "text too long to undo is never replaced");
         Put("BIG", new byte[250], RegistryValueKind.Binary);
         l = Reg("big", "BIG", 1, false);
@@ -348,13 +408,13 @@ static class Tests
         foreach (int code in new[] { -1, 1, unchecked((int)0xE0434352) })
         {
             Put("ADM", 7, RegistryValueKind.DWord);
-            Engine k = new Engine(NewJournal());
+            Engine k = NewEngine();
             k.Elevate = j => { adm.Apply(); return Engine.ExitFlags(code); };
             RunReport x = k.Apply(new List<Tweak> { adm }, false);
             Check(k.Journal.Has("adm") && !x.Cancelled && !x.RestoreRecent && !x.RestoreFailed, "a killed or crashed administrator part keeps the undo data: " + code);
         }
         Put("ADM", 7, RegistryValueKind.DWord);
-        Engine e = new Engine(NewJournal());
+        Engine e = NewEngine();
         e.Elevate = j => Engine.ExitFlags(-1);
         Check(e.Apply(new List<Tweak> { adm }, true).RestoreFailed, "a killed administrator part is not trusted to have made a restore point");
         e.Elevate = j => { adm.Apply(); throw new Exception("lost"); };
@@ -365,7 +425,7 @@ static class Tests
         RegTweak older = Reg("grow", "G1", 1, false), newer = Reg("grow", "G1", 1, false);
         newer.Values.Add(new RegValue { Hive = RegistryHive.CurrentUser, Path = Scratch, Name = "G2", Target = 1 });
         Put("G1", 7, RegistryValueKind.DWord); Put("G2", 8, RegistryValueKind.DWord);
-        e = new Engine(NewJournal());
+        e = NewEngine();
         e.Apply(new List<Tweak> { older }, false); e.Apply(new List<Tweak> { newer }, false);
         e.Undo(new List<Tweak> { newer });
         Check((int)Get("G1") == 7 && (int)Get("G2") == 8, "a value added by a newer version is restored too");
@@ -373,7 +433,7 @@ static class Tests
         foreach (string bad in new[] { "", "{broken", "{\"Id\":\"a\",\"Values\":{}}" })
         {
             Put("A", 7, RegistryValueKind.DWord);
-            e = new Engine(NewJournal());
+            e = NewEngine();
             e.Apply(new List<Tweak> { a }, false);
             File.WriteAllText(Directory.GetFiles(e.Journal.Dir, "*.json").Single(), bad);
             Check(e.Undo(new List<Tweak> { a }).Count(Outcome.Failed) == 1 && !e.Journal.Has("a"), "a damaged undo file is reported once: " + bad);
@@ -382,14 +442,14 @@ static class Tests
         RegValue s = new RegValue { Hive = RegistryHive.CurrentUser, Path = Scratch, Name = "DX", Kind = RegistryValueKind.String };
         TokenTweak v = new TokenTweak { Id = "v", Store = s, Token = "V", Target = "1", Title = new Txt("v", "v") };
         Put("DX", "V=abc;", RegistryValueKind.String);
-        e = new Engine(NewJournal());
+        e = NewEngine();
         e.Apply(new List<Tweak> { v }, false);
         Check((string)Get("DX") == "V=abc;", "a value that undo could not restore is left alone");
         Put("S", "1", RegistryValueKind.String);
         Check(!Reg("s", "S", 1, false).IsOn(), "text is not a number");
         Check(!new RegTweak { Id = "none", Title = new Txt("n", "n") }.IsOn(), "a setting with nothing to change is not active");
 
-        e = new Engine(NewJournal());
+        e = NewEngine();
         Directory.CreateDirectory(Path.GetDirectoryName(e.LogFile));
         File.WriteAllLines(e.LogFile, Enumerable.Range(0, 30000).Select(i => new DateTime(2026, 1, 1).AddMinutes(i).ToString("yyyy-MM-dd HH:mm:ss") + "\tapply\t"));
         Put("A", 7, RegistryValueKind.DWord);
@@ -420,7 +480,7 @@ static class Tests
         Check(Engine.ExecuteArgument(far) == Engine.BitTweakFailed && RegValue.UserSid == null, "elevated side refuses an undo folder on another computer");
         Put("KIND", "text", RegistryValueKind.String);
         RegTweak kind = Reg("kind", "KIND", 1, false);
-        RunReport odd = new Engine(NewJournal()).Apply(new List<Tweak> { kind }, false);
+        RunReport odd = NewEngine().Apply(new List<Tweak> { kind }, false);
         Check(odd.Count(Outcome.Failed) == 1 && (string)Get("KIND") == "text", "a value of another type is refused, not overwritten");
         bool refused = false;
         try { kind.Restore(new Dictionary<string, string> { { kind.Values[0].Key, "String:x" } }); } catch (InvalidDataException) { refused = true; }
@@ -428,7 +488,7 @@ static class Tests
 
         int calls = 0;
         RegTweak t = Reg("after", "AFTER", 1, false); t.After = () => calls++;
-        Engine e = new Engine(NewJournal());
+        Engine e = NewEngine();
         e.Apply(new List<Tweak> { t }, false); e.Undo(new List<Tweak> { t });
         Check(calls == 2, "open windows are told on apply and on undo");
 
@@ -449,7 +509,7 @@ static class Tests
         RegValue s = new RegValue { Hive = RegistryHive.CurrentUser, Path = Scratch, Name = "DX", Kind = RegistryValueKind.String };
         TokenTweak v = new TokenTweak { Id = "v", Store = s, Token = "VRROptimizeEnable", Target = "1", Title = new Txt("v", "v") };
         TokenTweak w = new TokenTweak { Id = "w", Store = s, Token = "SwapEffectUpgradeEnable", Target = "1", Title = new Txt("w", "w") };
-        Engine e = new Engine(NewJournal());
+        Engine e = NewEngine();
         Put("DX", "SwapEffectUpgradeEnable=0;Other=5;", RegistryValueKind.String);
         e.Apply(new List<Tweak> { v, w }, false);
         Check((string)Get("DX") == "SwapEffectUpgradeEnable=1;Other=5;VRROptimizeEnable=1;", "shared string: both parts set, the rest kept");
@@ -465,7 +525,7 @@ static class Tests
     static void StartupTests()
     {
         StartupTweak t = new StartupTweak { Id = "s", Title = new Txt("s", "s"), Command = "x", Values = { new RegValue { Hive = RegistryHive.CurrentUser, Path = Scratch, Name = "APP", Kind = RegistryValueKind.Binary, Target = StartupTweak.DisabledMark() } } };
-        Engine e = new Engine(NewJournal());
+        Engine e = NewEngine();
         byte[] on = { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         Put("APP", on, RegistryValueKind.Binary);
         Check(!t.IsOn(), "startup entry reads as enabled");
@@ -550,7 +610,16 @@ static class Tests
         using (FileStream f = File.Create(file)) p.Save(f);
     }
 
-    static async Task Until(Func<bool> done) { for (int i = 0; i < 200 && !done(); i++) await Task.Delay(50); }
+    /// Waiting in vain is a failure of its own: otherwise the test only becomes slow, or fails somewhere else.
+    static async Task Until(Func<bool> done, [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+    {
+        System.Diagnostics.Stopwatch w = System.Diagnostics.Stopwatch.StartNew();
+        while (!done())
+        {
+            if (w.Elapsed.TotalSeconds > 20) { Check(false, "waited in vain: " + Path.GetFileName(file) + ", line " + line); return; }
+            await Task.Delay(20);
+        }
+    }
     static void Click(ButtonBase b) { b.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); }
 
     static IEnumerable<string> Words(DependencyObject o)
@@ -576,13 +645,14 @@ static class Tests
     static async Task ButtonTests(string shots)
     {
         // Same window, scratch tweaks: press the real buttons.
-        Engine e = new Engine(NewJournal());
+        Engine e = NewEngine();
         List<Tweak> tweaks = new List<Tweak> { Reg("one", "W1", 1, false), Reg("two", "W2", 1, false), Reg("mid", "W4", 1, false), Reg("extra", "W5", 1, false), Reg("adv", "W3", 1, true) };
         tweaks[2].Level = Level.Advanced; tweaks[2].Section = Section.Input; tweaks[3].Level = Level.Extra;
         e.Elevate = j => Engine.Execute(new Job { Ids = j.Ids, Undo = j.Undo, JournalDir = j.JournalDir }, tweaks);
         Txt.Italian = false;
         string remembered = Path.Combine(dir, "window.json");
-        MainWindow m = new MainWindow(e, () => Scan.Of(tweaks, e.Journal), new Settings(remembered));
+        Settings kept = new Settings(remembered);
+        MainWindow m = new MainWindow(e, () => Scan.Of(tweaks, e.Journal), kept);
         string copied = null, profile = Path.Combine(dir, "w.pcoprofile"), asked = null;
         bool answer = false; int restarts = 0;
         m.Copy = t => copied = t; m.PickSave = m.PickOpen = () => profile; m.RestartPc = () => restarts++; m.OpenPage = p => { };
@@ -610,14 +680,14 @@ static class Tests
         Func<string> chosen = () => string.Join(",", m.Ticked().Select(x => x.Id));
         Func<int> level = () => cards().FindIndex(c => c.IsChecked == true);
         Check((string)apply.Content == "Apply (2)" && undo.Visibility != Visibility.Visible && level() == 0, "window: starts on Basic, with its settings ticked");
-        Check(nav.Children.OfType<RadioButton>().Count() == 9, "window: Home, one page per section with content, and the tools");
+        Check(nav.Children.OfType<RadioButton>().Count() == 11, "window: Home, one page per section with content, and the tools");
         Click(cards()[1]);
         Check(chosen() == "one,two,mid" && level() == 1, "window: Advanced adds its settings to Basic");
         Click(cards()[2]);
         Check(chosen() == "one,two,mid,adv" && level() == 2, "window: Ultra adds the rest, never the extras");
         m.Window.UpdateLayout();
         Check(Words(page).Contains("What will change (4)"), "window: Home lists what will change");
-        Check(Words(page).Any(w => w.StartsWith("Windows will ask") && w.EndsWith("1 of these starts working after a restart.")), "window: Home says beforehand what Apply will ask for");
+        Check(Words(page).Any(w => w.StartsWith("Windows will ask") && w.Contains("1 of these starts working after a restart.")), "window: Home says beforehand what Apply will ask for");
         Open(m, "Fps");
         Click(All<Button>(page).Single(b => (string)b.Tag == "all"));
         Check(chosen() == "one,two,mid,extra,adv", "window: Select all ticks its own section");
@@ -656,6 +726,7 @@ static class Tests
         Shot(m.Window, Path.Combine(shots, "result.png"), 700);
         Check(!apply.IsEnabled, "window: nothing left ticked after applying");
         Check(!All<Button>(page).Any(b => (string)b.Tag == "restart"), "window: no restart button when none is needed");
+        Check(!All<Button>(page).Any(b => (string)b.Tag == "to-benchmark"), "window: the result says nothing about measuring to those who never did");
         Open(m, "home");
         Check(level() == 0 && Words(page).Contains("Basic is already fully active on this PC."), "window: Home says the level is active");
         Open(m, "Fps");
@@ -667,10 +738,16 @@ static class Tests
         Check(Words(page).Contains("No longer active"), "window: stays on the page and notices when something else changed it back");
         Open(m, "home");
         Shot(m.Window, Path.Combine(shots, "reapply.png"), 700);
+        kept.Now.BenchBefore = new Benchmark.Result { When = DateTime.UtcNow.Ticks, Values = { { "cpu-one", new List<double> { 5, 5, 5, 5, 5 } } } };
         answerWith(1); Click(All<Button>(page).Single(b => (string)b.Tag == "reapply"));
         await Until(() => undo.IsEnabled && (int)Get("W2") == 1);
         await Until(() => undo.IsEnabled);
         Check((int)Get("W2") == 1 && Get("W4") == null, "window: Reapply sets only what was lost");
+        m.Window.UpdateLayout();
+        Shot(m.Window, Path.Combine(shots, "result-measure.png"), 700);
+        Check(Words(page).Contains("You measured this PC before. Measure it again to see what changed."), "window: after a measurement the result offers to measure again");
+        Click(All<Button>(page).Single(b => (string)b.Tag == "to-benchmark")); m.Window.UpdateLayout();
+        Check(nav.Children.OfType<RadioButton>().Single(b => b.IsChecked == true).Tag.Equals("benchmark"), "window: and opens the benchmark");
 
         TextBox search = (TextBox)m.Window.FindName("Search");
         search.Text = "ONE"; m.Window.UpdateLayout();
@@ -719,7 +796,17 @@ static class Tests
         Shot(m.Window, Path.Combine(shots, "history.png"), 700);
         Check(Words(page).Count(w => w == "Applied") == 2 && Words(page).Contains("Changed. The earlier value is saved for Undo.") && All<TextBlock>(page).Any(b => (b.ToolTip as string) == "W2: 0 → 1"), "window: history lists each run");
         Click(All<Button>(page).Single(b => (string)b.Tag == "copy"));
-        Check(copied != null && copied.Contains("[x] one (app)"), "window: report copied");
+        Check(copied != null && copied.Contains("[x] one (app)") && copied.Contains("dns: not changed by this app") && copied.Contains("  cpu-one: 5 M/s"), "window: report copied");
+        e.Journal.Write("dns", new Dictionary<string, string> { { "x", "192.168.1.1" } });
+        m.LookAtDns = () => new Dns.Now { Provider = "quad9", Name = "Home Net", V4 = { "9.9.9.9" } };
+        copied = null; Click(All<Button>(page).Single(b => (string)b.Tag == "copy"));
+        await Until(() => copied != null);
+        Check(copied.Contains("dns: changed by this app, now Quad9") && !copied.Contains("Home Net") && !copied.Contains("9.9.9.9"), "window: the report names the DNS provider");
+        m.LookAtDns = () => { throw new InvalidOperationException("192.168.1.1"); };
+        copied = null; Click(All<Button>(page).Single(b => (string)b.Tag == "copy"));
+        await Until(() => copied != null);
+        Check(copied.Contains("dns: changed by this app, now another one or unknown"), "window: and is copied even when the DNS cannot be read");
+        e.Journal.Delete("dns");
 
         List<RestorePoint> given = null; string tool = null; m.OpenTool = t => tool = t; m.LoadPoints = () => given;
         Func<string, Button> tagged = t => { m.Window.UpdateLayout(); return All<Button>(page).Single(b => (string)b.Tag == t); };
@@ -896,6 +983,7 @@ static class Tests
         Check(asks == 5 && msg.Text.Contains("Windows created a restore point first."), "window: applying with a restore point");
         Shot(m.Window, Path.Combine(shots, "restart.png"), 700);
         Button restart = All<Button>(page).Single(b => (string)b.Tag == "restart");
+        Check(Words(page).Contains("You measured this PC before. After the restart, measure it again to see what changed."), "window: with a restart in between, it says to measure after it");
         Click(restart);
         Check(asked.StartsWith("Restart the PC now?") && restarts == 0, "window: restarting asks first");
         answer = true; Click(restart);
@@ -958,10 +1046,11 @@ static class Tests
     static async Task LayoutTests(string shots)
     {
         Updates.Address = ""; // the button is hidden in the app that is shared
-        Engine e = new Engine(NewJournal());
+        Engine e = NewEngine();
         List<Tweak> tweaks = Enum.GetValues(typeof(Section)).Cast<Section>().Select(s => (Tweak)Reg("in" + s, "L" + s, 1, true)).ToList();
         for (int i = 0; i < tweaks.Count; i++) tweaks[i].Section = (Section)i;
-        MainWindow m = new MainWindow(e, () => { Scan s = Scan.Of(tweaks, e.Journal); s.Guides = Catalogue.Guides(); s.Specs.Add(new[] { "\uE770", "Windows", "Windows 11" }); return s; });
+        MainWindow m = new MainWindow(e, () => { Scan s = Scan.Of(tweaks, e.Journal); s.Guides = Catalogue.Guides(); s.Checks = Judged(f => { }); s.Specs.Add(new[] { "\uE770", "Windows", "Windows 11" }); return s; });
+        m.LookAtDns = () => Dns.Look(HomeNet("192.168.1.1"));
         m.LookAtRam = () => new Ram.State { Total = 16L << 30, Free = 6L << 30, Cache = 3L << 30, Apps = Enumerable.Range(1, 12).Select(i => new Ram.App { Id = "app" + i, Name = "App " + i, Exe = "a", All = { P(i, 0, "a", 900 - i) } }).ToList() };
         List<DiskCache.Item> disk = DiskCache.Items(new DiskCache.Home { Local = dir, Roaming = dir, Low = dir });
         foreach (DiskCache.Item i in disk) i.Bytes = 700L << 20;
@@ -1012,6 +1101,26 @@ static class Tests
         Click(All<Button>(page).Single(b => (string)b.Tag == "open:ram"));
         await Until(() => All<CheckBox>(page).Any());
         Check(search.Text == "" && Words(page).Contains("RAM cleaner"), "layout: and opens it");
+        Func<string, string, bool> finds = (text, tool) => { search.Text = text; w.UpdateLayout(); return All<Button>(page).Any(b => b.IsVisible && (string)b.Tag == "open:" + tool); };
+        string missed = string.Join(" ", new[] { "fps", "lag", "velocit\u00E0", "speed", "test", "prestazioni", "confronta", "misura" }.Where(x => !finds(x, "benchmark")).Concat(new[] { "ping", "lag", "internet", "rete", "velocit\u00E0", "speed", "test", "connessione", "siti", "sites", "cloudflare" }.Where(x => !finds(x, "dns"))));
+        Check(missed == "" && !finds("ping", "benchmark"), "layout: both languages find the benchmark and the DNS: " + missed);
+        search.Text = "ping"; w.UpdateLayout();
+        Shot(w, Path.Combine(shots, "search-ping.png"), 840);
+        Check(Words(page).Any(x => x.Contains("the ping in a match stays the same")) && !All<Button>(page).Any(b => b.IsVisible && (string)b.Tag == "to-dns"), "layout: searching ping never promises a lower one");
+        Open(m, "Network");
+        Shot(w, Path.Combine(shots, "network.png"), 840);
+        Check(Words(page).Any(x => x.EndsWith("it does not lower the ping in a match.")), "layout: the network section says what a DNS does");
+        Click(All<Button>(page).Single(b => (string)b.Tag == "to-dns"));
+        Check((string)nav.Children.OfType<RadioButton>().Single(b => b.IsChecked == true).Tag == "dns", "layout: and opens that page");
+        Open(m, "ram");
+        await Until(() => All<CheckBox>(page).Any());
+
+        // An older Windows font shows an empty box for what it does not know.
+        foreach (string font in new[] { "segmdl2.ttf", "SegoeIcons.ttf" })
+        {
+            string at = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), font);
+            if (File.Exists(at)) { IDictionary<int, ushort> known = new GlyphTypeface(new Uri(at)).CharacterToGlyphMap; Check(known.ContainsKey(0xE9D2) && known.ContainsKey(0xE774), "layout: " + font + " has the icons of the benchmark and the DNS"); }
+        }
 
         // Reading again, or a tick, redraws the page: the place in the list must stay.
         w.Height = 600; w.UpdateLayout();
@@ -1023,7 +1132,10 @@ static class Tests
         Shot(w, Path.Combine(shots, "layout-768.png"), 728);
         Func<string, bool> inSight = key => { FrameworkElement b = nav.Children.OfType<RadioButton>().Single(x => (string)x.Tag == key); Rect r = where(b, menu); return r.Top >= 0 && r.Bottom <= menu.ActualHeight; };
         menu.ScrollToTop(); w.UpdateLayout();
-        Check(nav.Children.OfType<RadioButton>().Count() == 15 && inSight("ram") && inSight("cache"), "layout: the cleaners are in sight on a 1366x768 screen");
+        List<string> entries = nav.Children.OfType<RadioButton>().Select(b => (string)b.Tag).ToList();
+        Check(entries.Count == 18 && entries.All(inSight), "layout: the whole menu is in sight on a 1366x768 screen, but: " + string.Join(", ", entries.Where(x => !inSight(x))));
+        Check(nav.Children.OfType<RadioButton>().All(b => b.ActualHeight >= 24), "layout: and every entry is still high enough to hit");
+        Check(nav.Children.OfType<RadioButton>().Sum(b => 26) + 26 + 26 <= menu.ActualHeight + 2, "layout: there is room for one more, the result page");
         double narrow = nav.ActualWidth;
         w.Height = 1000; w.UpdateLayout();
         Check(menu.ComputedVerticalScrollBarVisibility != Visibility.Visible && nav.ActualWidth == narrow, "layout: the menu keeps its width with and without a scroll bar");
@@ -1049,6 +1161,8 @@ static class Tests
                     if (key == "home" || key == "ram" || key == "cache") Shot(w, Path.Combine(shots, "layout-" + (it ? "it-" : "en-") + size[0] + "-" + key + ".png"), size[1]);
                 }
                 Open(m, "home");
+                menu.ScrollToTop(); w.UpdateLayout();
+                Check(size[1] < 582 || inSight("benchmark") && inSight("dns"), "layout: the first tools are in sight at " + size[0] + "x" + size[1] + (it ? ", Italian" : ""));
                 Rect b1 = where(apply, (FrameworkElement)w.Content);
                 Check(b1.Right <= ((FrameworkElement)w.Content).ActualWidth && b1.Bottom <= ((FrameworkElement)w.Content).ActualHeight, "layout: Apply is inside the window at " + size[0] + "x" + size[1] + (it ? ", Italian" : ""));
             }
@@ -1244,7 +1358,7 @@ static class Tests
         Func<string, string, bool> shown = (path, command) => SignInTasks.Read(path, xml(on, command, ""), me) != null;
         string bad = Path.Combine(dir, "tasks", "Riot Vanguard", "vgtray.exe"); Directory.CreateDirectory(Path.GetDirectoryName(bad)); File.WriteAllText(bad, "x");
         Check(!shown(@"\a", @"%windir%\System32\cmd.exe") && !shown(@"\a", "notes.exe") && !shown(@"\a", exe + "x") && !shown(@"\a", bad) && !shown(@"\Realtek Audio", exe) && !shown(@"\Some Antivirus", exe) && !shown(@"\X Driver Update", exe) && !shown(@"\MicrosoftEdgeUpdateTaskMachineCore", exe), "tasks: never Windows' own programs, missing ones, security, drivers or anti-cheats");
-        Engine e = new Engine(NewJournal());
+        Engine e = NewEngine();
         RunReport r = e.Apply(new List<Tweak> { t }, false);
         Check(r.Results.Single().Outcome == Outcome.Failed && !e.Journal.Has(t.Id) && !t.Admin, "tasks: nothing can switch one off");
         Scan.Row row = Scan.Of(new Tweak[] { t }, NewJournal()).Rows.Single();
@@ -1314,7 +1428,7 @@ static class Tests
             OneDriveTweak.Pc pc = make("missing"); ran.Clear();
             string held = Path.Combine(pc.Own, @"logs\a.log"), junk = Path.Combine(pc.Profile, @"OneDrive\desktop.ini"); File.WriteAllText(junk, "x"); File.SetAttributes(junk, FileAttributes.Hidden | FileAttributes.System);
             OneDriveTweak t = new OneDriveTweak(pc) { Id = "onedrive", Title = new Txt("OneDrive", "") };
-            Engine e = new Engine(NewJournal());
+            Engine e = NewEngine();
             RunReport r;
             Check(t.Present() && t.Warning().Contains("cannot be undone") && !t.Warning().Contains("onedrive.com"), "OneDrive: leftovers alone are offered too");
             // Like a library Explorer still uses: it can be moved, not deleted.
@@ -1332,7 +1446,7 @@ static class Tests
         {
             OneDriveTweak.Pc pc = make("user"); ran.Clear(); pc.KnownFolders.Add(Path.Combine(pc.Profile, @"onedrive\Desktop"));
             OneDriveTweak t = new OneDriveTweak(pc) { Id = "onedrive", Title = new Txt("OneDrive", "") };
-            Engine e = new Engine(NewJournal());
+            Engine e = NewEngine();
             Check(t.Blocked() != null && e.Apply(new List<Tweak> { t }, false).Count(Outcome.Failed) == 1 && ran.Count == 0 && !e.Journal.Has("onedrive") && env("OneDrive") != null, "OneDrive: refuses while Desktop or Documents are inside it");
             pc.KnownFolders[2] = pc.Profile + @"\OneDriveOld\Desktop";
             Check(t.Blocked() == null, "OneDrive: a folder that only starts with the same name is another one");
@@ -1352,7 +1466,7 @@ static class Tests
             Directory.CreateDirectory(common); pc.Common.Add(common);
             int busy = 3; pc.Busy = () => busy-- > 0;
             OneDriveTweak t = new OneDriveTweak(pc) { Id = "onedrive", Title = new Txt("OneDrive", "") };
-            Engine e = new Engine(NewJournal());
+            Engine e = NewEngine();
             Check(t.Warning().Contains("Personal Vault") && t.Warning().Contains("every account"), "OneDrive: warns about the vault and the other accounts");
             using (new FileStream(Path.Combine(common, "x"), FileMode.Create, FileAccess.Write, FileShare.None))
             {
@@ -1379,7 +1493,7 @@ static class Tests
     static void PointTests()
     {
         // The real pipe, with a made-up list on the other end.
-        Engine e = new Engine(NewJournal());
+        Engine e = NewEngine();
         Job sent = null;
         e.Elevate = j => { sent = j; return RestorePoints.Send(j.Signal, Points); };
         List<RestorePoint> got = RestorePoints.Load(e);
@@ -1477,7 +1591,7 @@ static class Tests
         string folder = Path.Combine(dir, "apps"), me = System.Reflection.Assembly.GetExecutingAssembly().Location;
         List<System.Diagnostics.Process> started = new List<System.Diagnostics.Process>();
         Ram.Apps = new List<Ram.Known>();
-        Ram.Patience = 7000; Ram.Tidy = 700;
+        Ram.Patience = 5000; Ram.Tidy = 700;
         try
         {
             foreach (string kind in new[] { "normal", "hides", "asks", "family", "stranger", "owned", "browser", "returns" })
@@ -1884,7 +1998,7 @@ static class Tests
     static async Task SetupPageTests(string shots)
     {
         List<Check> checks = Judged(f => { f.SecureBoot = false; f.Sticks.RemoveAt(0); });
-        Engine e = new Engine(NewJournal());
+        Engine e = NewEngine();
         Txt.Italian = false;
         MainWindow m = new MainWindow(e, () => new Scan { Checks = checks });
         m.Window.ShowActivated = false; m.Window.ShowInTaskbar = false; m.Window.WindowStartupLocation = WindowStartupLocation.Manual; m.Window.Left = -5000; m.Window.Top = 0;
@@ -1974,18 +2088,23 @@ static class Tests
         try
         {
             Txt.Italian = false;
+            Motion.Windows = () => false; // whatever this PC is set to
+            NothingReal(args[0]);
             if (part == "engine") { EngineTests(); FailureTests(); UnpluggedTests(); PlanTests(); PowerModeTests(); NewTweakTests(); ToolTests(); TokenTests(); StartupTests(); PointTests(); GameTests(); TaskTests(); LauncherTests(); OtherPcTests(); SetupCheckTests(); OneDriveTests(); MisuseTests(); }
             else if (part == "scan") RealScan();
             else if (part == "ram") RamTests();
+            else if (part == "bench") { BenchmarkTests(); BenchmarkHardwareTests(); }
+            else if (part == "dns") { DnsTests(); DnsSetTests(); LanguageTests(); }
             else if (part == "cache") { CacheTests(); CacheSafetyTests(); DriverTests(); }
             else
             {
                 Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                app.Startup += async (s, e) => { try { if (part == "window") { await ButtonTests(args[0]); await SetupPageTests(args[0]); await LayoutTests(args[0]); } else await Shots(args[0], part == "shots-it"); } catch (Exception x) { Check(false, x.ToString()); } app.Shutdown(); };
+                app.Startup += async (s, e) => { try { if (part == "window") { await ButtonTests(args[0]); await SetupPageTests(args[0]); await LayoutTests(args[0]); } else if (part == "bench-page") { await BenchmarkPageTests(args[0]); await BenchmarkJoinTests(); } else if (part == "motion") await MotionTests(args[0]); else if (part == "dns-page") { await DnsPageTests(args[0]); await DnsJoinTests(args[0]); } else await Shots(args[0], part == "shots-it"); } catch (Exception x) { Check(false, x.ToString()); } app.Shutdown(); };
                 app.Run();
             }
         }
         finally { Registry.CurrentUser.DeleteSubKeyTree(Scratch, false); if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+        Check(reached == null, "nothing real was reached: no server, no measurement, no administrator prompt" + (reached == null ? "" : ", but: " + reached));
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;
     }
@@ -1996,6 +2115,12 @@ static class Helper
 {
     public static int Run(string kind)
     {
+        // A measurement in the middle of its work: it holds its file until it is ended.
+        if (kind == "drive")
+        {
+            using (new Benchmark.DriveFile(Environment.CurrentDirectory, 1, 8000)) { Console.WriteLine("ready"); System.Threading.Thread.Sleep(40000); }
+            return 3;
+        }
         if (kind == "links") return (File.Exists(@"link\x.txt") ? 1 : 0) + (Program.TrustedLinksOnly() && !File.Exists(@"link\x.txt") ? 2 : 0) + (File.Exists(@"own\x.txt") ? 4 : 0);
         // Never left behind, whatever happens to the test.
         System.Threading.Timer end = new System.Threading.Timer(x => Environment.Exit(3), null, 40000, 0);

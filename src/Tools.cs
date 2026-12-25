@@ -26,9 +26,13 @@ namespace PCOptimizer
             public List<string> CacheClean, CacheKeep;
             public List<Ram.Closed> Closed;
             public long ClosedAt;
+            /// The two measurements the benchmark compares.
+            public Benchmark.Result BenchBefore, BenchAfter;
+            /// Animations in this app. Null: as Windows is set.
+            public bool? Motion;
         }
         readonly string file;
-        readonly JavaScriptSerializer json = new JavaScriptSerializer();
+        readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 << 20 };
         string saved;
         public Data Now = new Data();
 
@@ -36,10 +40,32 @@ namespace PCOptimizer
         {
             this.file = file;
             // A damaged or missing file only means starting fresh.
-            try { if (File.Exists(file)) Now = json.Deserialize<Data>(File.ReadAllText(file, Encoding.UTF8)) ?? new Data(); } catch (Exception) { }
+            try { if (File.Exists(file)) Now = Read(File.ReadAllText(file, Encoding.UTF8)); } catch (Exception) { }
+            Now.BenchBefore = Fit(Now.BenchBefore);
+            Now.BenchAfter = Fit(Now.BenchAfter);
             if (Now.Closed != null) Now.Closed.RemoveAll(c => c == null);
             if (Now.ClosedAt < 0 || Now.ClosedAt > DateTime.MaxValue.Ticks) Now.ClosedAt = 0;
             saved = json.Serialize(Now);
+        }
+
+        /// One by one: a value that makes no sense, or that only a newer version knows, must not cost the other choices.
+        Data Read(string text)
+        {
+            Data d = new Data();
+            Dictionary<string, object> all = json.DeserializeObject(text) as Dictionary<string, object>;
+            object v;
+            if (all != null) foreach (FieldInfo f in typeof(Data).GetFields())
+                if (all.TryGetValue(f.Name, out v) && v != null) try { f.SetValue(d, json.ConvertToType(v, f.FieldType)); } catch (Exception) { }
+            return d;
+        }
+
+        /// Only what the benchmark can show, and never more than it would write itself.
+        static Benchmark.Result Fit(Benchmark.Result r)
+        {
+            if (!Benchmark.Usable(r)) return null;
+            if (r.Pc != null && r.Pc.Length > 500) r.Pc = null;
+            r.Values = Benchmark.All.Where(m => Benchmark.Of(r, m) != null).ToDictionary(m => m.Id, m => Benchmark.Of(r, m));
+            return r;
         }
 
         public Level Level
@@ -48,12 +74,23 @@ namespace PCOptimizer
             set { Now.Level = value.ToString(); }
         }
 
-        public void Save()
+        /// False when it could not be written. Forgetting a preference is not worth an error; a measurement is worth a word.
+        public bool Save()
         {
             string s = json.Serialize(Now);
-            if (s == saved) return;
-            try { Directory.CreateDirectory(Path.GetDirectoryName(file)); File.WriteAllText(file, s, Encoding.UTF8); saved = s; }
-            catch (Exception) { } // forgetting a preference is not worth an error
+            if (s == saved) return true;
+            try { Directory.CreateDirectory(Path.GetDirectoryName(file)); Write(s); saved = s; return true; }
+            catch (Exception) { return false; }
+        }
+
+        /// Next to the old file first: a power cut in the middle must not cost the choices and measurements already there.
+        void Write(string s)
+        {
+            string next = file + ".new";
+            byte[] b = Encoding.UTF8.GetBytes(s);
+            using (FileStream f = new FileStream(next, FileMode.Create, FileAccess.Write)) { f.Write(b, 0, b.Length); f.Flush(true); }
+            try { if (File.Exists(file)) File.Replace(next, file, null); else File.Move(next, file); }
+            catch (Exception) { File.WriteAllText(file, s, Encoding.UTF8); File.Delete(next); }
         }
     }
 
@@ -133,8 +170,8 @@ namespace PCOptimizer
         /// Chris Titus' "Standard" preset in WinUtil, as far as this app covers it (preset.json, December 2026).
         public static readonly string[] Titus = { "activity-history", "suggested-content", "folder-discovery", "wpbt", "location", "telemetry-service", "advertising-id", "typing-data", "feedback-requests", "app-tracking", "diagnostic-data", "update-sharing", "end-task" };
 
-        /// Games and startup apps belong to one PC and would give away what is installed.
-        static bool Personal(Tweak t) { return t.Section == Section.Games || t.Section == Section.Startup; }
+        /// Games and startup apps belong to one PC and would give away what is installed. The DNS belongs to one network.
+        static bool Personal(Tweak t) { return t.Section == Section.Games || t.Section == Section.Startup || t.Id == "dns"; }
 
         public static List<string> From(Scan scan, List<Tweak> ticked)
         {
@@ -159,7 +196,7 @@ namespace PCOptimizer
     /// A text a friend can paste into a chat when something does not work. No names, games or startup apps.
     public static class Report
     {
-        public static bool Private(string id) { return id.StartsWith("gpu|") || id.StartsWith("startup|"); }
+        public static bool Private(string id) { return id.StartsWith("gpu|") || id.StartsWith("startup|") || id == "dns"; }
 
         public static string Redact(string s)
         {
@@ -177,7 +214,40 @@ namespace PCOptimizer
             return s;
         }
 
-        public static string Of(Scan scan, List<History.Entry> history)
+        /// What only this network has: an address, or the id of an adapter.
+        static string NoAddresses(string s)
+        {
+            return Regex.Replace(s, @"\{[0-9a-f-]{36}\}|(?<![\w.])\d{1,3}(\.\d{1,3}){3}(?![\w.]*\d)|(?<![\w:])(?=[0-9a-f:]*:[0-9a-f:]*:)[0-9a-f:]{3,}(%\w+)?", "***", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+
+        /// The provider's name and never an address: those can be somebody's own network. Null when this app did not change the DNS, empty when another one is in use.
+        static string DnsLine(string provider)
+        {
+            if (provider == null) return "dns: not changed by this app";
+            Dns.Provider p = Dns.Providers.FirstOrDefault(x => x.Id == provider);
+            return "dns: changed by this app, now " + (p == null ? "another one or unknown" : p.Name.ToString());
+        }
+
+        /// Both measurements in short. Nothing when there is none.
+        static void Bench(StringBuilder b, Benchmark.Result before, Benchmark.Result after)
+        {
+            if (!Benchmark.Usable(before)) return;
+            bool both = Benchmark.Usable(after) && after.When >= before.When;
+            Func<Benchmark.Result, string> when = r => new DateTime(r.When, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            bool alike = both && Benchmark.Differs(before, after) == null;
+            b.AppendLine().AppendLine("benchmark: before " + when(before) + (both ? ", after " + when(after) + (alike ? "" : ", cannot be compared") : ", not measured again yet"));
+            foreach (Benchmark.Measure m in Benchmark.All)
+            {
+                List<double> x = Benchmark.Of(before, m), y = both ? Benchmark.Of(after, m) : null;
+                if (x == null) continue;
+                Func<List<double>, string> middle = v => Benchmark.Middle(v).ToString("F" + m.Digits, CultureInfo.InvariantCulture);
+                Benchmark.Change c = Benchmark.Compare(m, x, y);
+                b.AppendLine("  " + m.Id + ": " + middle(x) + (y == null ? "" : " -> " + middle(y)) + " " + m.Unit + (y == null || !alike ? "" : c == Benchmark.Change.Better ? ", better" : c == Benchmark.Change.Worse ? ", worse" : c == Benchmark.Change.Unsteady ? ", too uneven to tell" : ", no clear difference"));
+            }
+        }
+
+        /// dns: the id of the provider in use when this app changed it, see DnsLine.
+        public static string Of(Scan scan, List<History.Entry> history, Settings.Data choices = null, string dns = null)
         {
             StringBuilder b = new StringBuilder();
             b.AppendLine("PC Optimizer " + Assembly.GetExecutingAssembly().GetName().Version.ToString(2));
@@ -187,10 +257,12 @@ namespace PCOptimizer
             b.AppendLine();
             foreach (Scan.Row r in scan.Rows.Where(r => !Private(r.Tweak.Id)))
                 b.AppendLine((r.On ? "[x] " : r.Blocked != null ? "[-] " : "[ ] ") + r.Tweak.Id + (r.HasUndo ? " (app)" : "") + ": " + (r.Blocked ?? r.Current));
+            b.AppendLine(DnsLine(dns));
+            if (choices != null) Bench(b, choices.BenchBefore, choices.BenchAfter);
             b.AppendLine();
             foreach (History.Entry e in history.Take(15))
             {
-                b.AppendLine(e.When.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " " + e.Action + " " + e.Note);
+                b.AppendLine(e.When.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " " + e.Action + " " + NoAddresses(e.Note));
                 foreach (History.Item i in e.Items) b.AppendLine("  " + i.Outcome + " " + (Private(i.Id) ? i.Id.Split('|')[0] : i.Id + " " + i.Proof + " " + i.Error));
             }
             return Redact(b.ToString());

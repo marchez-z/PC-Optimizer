@@ -122,9 +122,9 @@ namespace PCOptimizer
                 new Txt("Usually nothing you can feel. It can help on the few PCs where waking up causes stutter.", "Di solito nulla di percepibile. Può aiutare sui pochi PC in cui il risveglio causa scatti."),
                 new Txt("Slightly more power when idle.", "Consuma un po' di più a riposo."),
                 new Txt("Only single reports, such as one HP user whose stutter stopped. We found no test showing higher FPS.", "Solo casi singoli, come un utente HP a cui sono spariti gli scatti. Nessun test trovato mostra più FPS."));
-            Add("power-throttling", Worth.Depends, null,
-                new Txt("Windows runs background programs more slowly to save energy. This turns that off for all of them.", "Windows rallenta i programmi in background per risparmiare energia. Così smette di farlo per tutti."),
-                new Txt("Can help if Discord, OBS or a browser struggles while you play. The game itself is normally not slowed down.", "Può aiutare se Discord, OBS o il browser faticano mentre giochi. Il gioco di norma non viene rallentato."),
+            Add("power-throttling", Worth.Depends, "https://learn.microsoft.com/en-us/windows/win32/procthread/quality-of-service",
+                new Txt("Windows can run background programs more slowly to save energy. This turns that off for all of them.", "Windows può rallentare i programmi in background per risparmiare energia. Così smette di farlo per tutti."),
+                new Txt("Little on a desktop PC: Microsoft describes this slowdown mostly for battery use. The game in front and apps that play sound are not slowed down anyway.", "Poco su un PC fisso: Microsoft descrive questo rallentamento soprattutto per l'uso a batteria. Il gioco in primo piano e le app con audio non vengono comunque rallentati."),
                 new Txt("Background programs may take more processor time from the game. Laptops are skipped.", "I programmi in background possono togliere più processore al gioco. I portatili vengono saltati."), none);
 
             // ----- network
@@ -329,6 +329,11 @@ namespace PCOptimizer
                 new Txt("Driver and Windows changes that wait for a restart start working.", "Entrano in funzione le modifiche a driver e Windows in attesa di un riavvio."),
                 new Txt("Save your work first.", "Prima salva il tuo lavoro."),
                 new Txt("Microsoft says Shut down saves the running Windows core and brings it back, while Restart builds it anew.", "Microsoft spiega che Arresta salva il nucleo di Windows e poi lo riprende, mentre Riavvia lo ricrea da zero."));
+            Add("dns", Worth.Comfort, "https://adguard-dns.io/en/blog/best-dns-servers-for-gaming.html",
+                new Txt("Tells Windows which server to ask for the addresses of sites and game servers.", "Dice a Windows a quale server chiedere gli indirizzi di siti e server di gioco."),
+                new Txt("Sites can start opening sooner. The ping in a match stays the same.", "I siti possono iniziare ad aprirsi prima. Il ping in partita resta uguale."),
+                new Txt("The sign-in page of hotel Wi-Fi, work names and the router's name may stop opening. Undo brings them back.", "La pagina di accesso del Wi-Fi in hotel, i nomi del lavoro e quello del router possono non aprirsi più. Ripristina li riporta."),
+                new Txt("AdGuard, who sells DNS, says itself that it does not lower the ping in a match. Pinggy says the same. We found no before and after test.", "Anche AdGuard, che vende DNS, dice che non abbassa il ping in partita. Lo scrive anche Pinggy. Non abbiamo trovato prove prima e dopo."));
             Add("guide-widgets", Worth.Comfort, null,
                 new Txt("Hides the weather and news button on the taskbar.", "Nasconde il pulsante con meteo e notizie sulla barra."),
                 new Txt("A cleaner taskbar. It works at once, without a restart.", "Una barra più pulita. Funziona subito, senza riavvio."),

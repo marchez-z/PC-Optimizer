@@ -24,12 +24,12 @@ function Invoke-Together($jobs) {
 }
 
 $jobs = @(@{ Exe = "$net\csc.exe"; Args = @('/target:winexe','/main:PCOptimizer.Program',"/out:`"$PSScriptRoot\dist\PCOptimizer.exe`"") + $common })
-if ($Test) { $jobs += @{ Exe = "$net\csc.exe"; Args = @('/target:exe','/main:TestStart',"/out:`"$TestDir\Tests.exe`"") + $common + "`"$PSScriptRoot\tests\Tests.cs`"" } }
+if ($Test) { $jobs += @{ Exe = "$net\csc.exe"; Args = @('/target:exe','/main:TestStart',"/out:`"$TestDir\Tests.exe`"") + $common + "`"$PSScriptRoot\tests\*.cs`"" } }
 if (-not (Invoke-Together $jobs)) { exit 1 }
 if ($Test) {
     # Stand-ins for what a harmful download could leave next to the app: none may be loaded.
-    foreach ($dll in 'mscoree','version','uxtheme','kernel.appcore','vcruntime140_clr0400','nvapi64','powrprof','dwmapi','cryptsp','cryptbase','profapi','winmm','d3d9') { [IO.File]::WriteAllText("$TestDir\$dll.dll", 'not a library') }
-    $parts = 'engine','scan','ram','cache','window','shots-en','shots-it' | ForEach-Object { @{ Exe = "$TestDir\Tests.exe"; Args = @("`"$TestDir`"", $_) } }
+    foreach ($dll in 'mscoree','version','uxtheme','kernel.appcore','vcruntime140_clr0400','nvapi64','powrprof','dwmapi','cryptsp','cryptbase','profapi','winmm','d3d9','d3d11','dxgi','d3dcompiler_47','iphlpapi','dnsapi') { [IO.File]::WriteAllText("$TestDir\$dll.dll", 'not a library') }
+    $parts = 'engine','scan','ram','cache','bench','dns','window','bench-page','dns-page','motion','shots-en','shots-it' | ForEach-Object { @{ Exe = "$TestDir\Tests.exe"; Args = @("`"$TestDir`"", $_) } }
     if (-not (Invoke-Together $parts)) { exit 1 }
 }
 if ($SignWith) {

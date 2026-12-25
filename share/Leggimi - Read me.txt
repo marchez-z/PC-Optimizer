@@ -6,11 +6,37 @@ ITALIANO
    Se l'hai ricevuta da una persona di cui ti fidi: Ulteriori informazioni, poi Esegui comunque.
    Se invece compare "Controllo intelligente delle app", quel PC blocca tutte le app non firmate che non conosce
    e non si può fare un'eccezione: aspetta una versione firmata.
-3. Scegli un livello (inizia da Base), controlla l'elenco e premi Applica.
+3. Vuoi vedere se serve davvero? Allora prima misura il PC: leggi "IL PC È DAVVERO PIÙ VELOCE?" qui sotto.
+   Scegli un livello (inizia da Base), controlla l'elenco e premi Applica.
    Windows può chiederti il permesso di amministratore.
 4. Riavvia il PC se l'app lo consiglia.
 5. Prima di giocare puoi usare Pulizia RAM: chiude le app che non ti servono e poi può riaprirle.
    Pulizia cache libera spazio su disco. I file eliminati non si recuperano, ma le app li ricreano.
+
+IL PC È DAVVERO PIÙ VELOCE? (Strumenti > Benchmark, se vuoi)
+1. Prima di applicare un livello premi Misura il prima. Dura circa 45 secondi: chiudi gli altri programmi
+   e non usare il PC nel frattempo.
+2. Applica il livello, riavvia il PC e aspetta 2 minuti.
+3. Chiudi di nuovo gli altri programmi e premi Misura il dopo.
+Hai già applicato un livello? Premi Ripristina tutto, riavvia e comincia dal punto 1.
+"Nessuna differenza netta" è un risultato normale. Misura il PC, non gli FPS dentro un gioco.
+
+DNS (Strumenti > DNS, se vuoi)
+Con un DNS più veloce i siti possono iniziare ad aprirsi prima. Non abbassa il ping in partita.
+1. Premi Scansiona DNS e aspetta circa 15 secondi. Non modifica nulla.
+2. Se il tuo DNS va già bene, o se l'app dice che qui cambiarlo non cambia nulla, lascialo com'è.
+   Altrimenti premi Usa questo accanto al server che preferisci.
+3. Per tornare indietro premi Ripristina il vecchio DNS.
+
+I siti non si aprono dopo aver cambiato DNS?
+Prima prova Ripristina il vecchio DNS: funziona anche senza internet. Se non puoi usare l'app, in Windows 11:
+1. Apri Impostazioni > Rete e Internet.
+2. Con il Wi-Fi: Wi-Fi, poi Proprietà hardware (non le proprietà della singola rete).
+   Con il cavo: Ethernet.
+3. Accanto a "Assegnazione server DNS" premi Modifica.
+4. Scegli Automatico (DHCP) e premi Salva. Se prima avevi un DNS scritto a mano, scegli Manuale e riscrivilo.
+5. Se i siti non si aprono ancora, riavvia il PC.
+Se non si apre la pagina di accesso del Wi-Fi di un hotel, rimetti il vecchio DNS allo stesso modo.
 
 Vuoi tornare indietro? Premi Ripristina accanto a un'impostazione, oppure Ripristina tutto.
 Qualcosa non va? Cronologia > Copia rapporto, e incollalo a chi ti ha dato l'app.
@@ -24,11 +50,37 @@ ENGLISH
    If you got it from someone you trust: More info, then Run anyway.
    If it says "Smart App Control" instead, that PC blocks every unsigned app it does not know
    and no exception is possible: wait for a signed version.
-3. Choose a level (start with Basic), check the list and press Apply.
+3. Want to see whether it really helps? Then measure the PC first: read "IS THE PC REALLY FASTER?" below.
+   Choose a level (start with Basic), check the list and press Apply.
    Windows may ask for administrator permission.
 4. Restart the PC if the app suggests it.
 5. Before you play you can use RAM cleaner: it closes the apps you do not need and can reopen them later.
    Cache cleaner frees disk space. Deleted files cannot be put back, but apps make them again.
+
+IS THE PC REALLY FASTER? (Tools > Benchmark, if you like)
+1. Before you apply a level, press Measure before. It takes about 45 seconds: close other programs
+   and do not use the PC meanwhile.
+2. Apply the level, restart the PC and wait 2 minutes.
+3. Close other programs again and press Measure after.
+Already applied a level? Press Undo everything, restart and begin at step 1.
+"No clear difference" is a normal result. It measures the PC, not the FPS inside a game.
+
+DNS (Tools > DNS, if you like)
+With a faster DNS, sites can start opening sooner. It does not lower the ping in a match.
+1. Press Scan DNS and wait about 15 seconds. It changes nothing.
+2. If your DNS is already fine, or the app says that changing it here changes nothing, leave it as it is.
+   Otherwise press Use this one next to the server you prefer.
+3. To go back, press Undo DNS change.
+
+Sites do not open after changing the DNS?
+First try Undo DNS change: it also works without internet. If you cannot use the app, in Windows 11:
+1. Open Settings > Network & internet.
+2. On Wi-Fi: Wi-Fi, then Hardware properties (not the properties of the single network).
+   With a cable: Ethernet.
+3. Next to "DNS server assignment" press Edit.
+4. Choose Automatic (DHCP) and press Save. If you had typed in a DNS yourself before, choose Manual and enter it again.
+5. If sites still do not open, restart the PC.
+If the sign-in page of a hotel Wi-Fi does not open, put the old DNS back in the same way.
 
 Want to go back? Press Undo next to a setting, or Undo everything.
 Something wrong? History > Copy report, and paste it to whoever gave you the app.

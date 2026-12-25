@@ -407,7 +407,7 @@ namespace PCOptimizer
                 Why = new Txt("The link to the graphics card and SSD stays awake. Only while plugged in.", "Il collegamento con scheda video e SSD resta attivo. Solo con alimentazione collegata.") });
             list.Add(new RegTweak { Id = "power-throttling", Section = Section.Power, Level = Level.Ultra, Admin = true, Restart = true, BlockedBy = laptop,
                 Title = new Txt("Power throttling off", "Limitazione energetica disattivata"),
-                Why = new Txt("Windows stops slowing down background apps such as Discord or OBS. Uses more power.", "Windows non rallenta più le app in background come Discord o OBS. Consuma di più."),
+                Why = new Txt("Windows no longer slows down background programs to save energy. On a desktop PC expect little. Uses more power.", "Windows non rallenta più i programmi in background per risparmiare energia. Su un PC fisso cambia poco. Consuma di più."),
                 Values = { Machine(@"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff", 1) } });
 
             // ----- network
@@ -528,6 +528,8 @@ namespace PCOptimizer
                 Title = new Txt("Wired network power saving off", "Risparmio energetico Ethernet disattivato"),
                 Why = new Txt("Can stop short lag spikes on some adapters. Does nothing for Wi-Fi.", "Può evitare brevi picchi di lag su alcune schede. Non riguarda il Wi-Fi."),
                 BlockedBy = () => eee.Count == 0 ? Txt.T("No wired adapter with this setting was found.", "Nessuna scheda Ethernet con questa impostazione.") : null });
+
+            list.Add(new DnsTweak(new DnsTweak.Pc()));
 
             // One unreadable folder or key must not cost the whole scan.
             if (Hardware.TwoGpus()) try { list.AddRange(InstalledGames()); } catch (Exception) { }
